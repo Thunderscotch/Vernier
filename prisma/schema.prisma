@@ -1,0 +1,177 @@
+// Vernier data model — mirrors the platform's domain (documents, sheets,
+// characteristics, jobs, exports, corrections/training data, team, settings).
+// SQLite for zero-config local dev; swap `provider`/`url` for Postgres/Mongo later.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id        String     @id @default(cuid())
+  code      String     @unique
+  title     String
+  vendor    String
+  meta      String?
+  documents Document[]
+  createdAt DateTime   @default(now())
+}
+
+model Document {
+  id           String           @id @default(cuid())
+  drgNo        String           @unique
+  title        String
+  vendor       String
+  revision     String?
+  sheets       Int              @default(1)
+  charCount    Int              @default(0) // display count for demo docs (live docs count real chars)
+  status       String // review | proc | ok | fail | queue
+  statusText   String
+  reviewer     String?
+  updatedLabel String?
+  live         Boolean          @default(false)
+  fileMime     String?
+  imagePath    String? // rendered/normalized drawing image for the canvas background
+  imageW       Int?
+  imageH       Int?
+  projectId    String?
+  project      Project?         @relation(fields: [projectId], references: [id])
+  chars        Characteristic[]
+  jobs         Job[]
+  exports      ExportRecord[]
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+}
+
+model Characteristic {
+  id          String       @id @default(cuid())
+  documentId  String
+  document    Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  n           Int
+  sheet       Int
+  type        String
+  pre         String?
+  nom         String?
+  sym         String
+  tp          String?
+  tm          String?
+  suf         String?
+  unit        String
+  conf        Float
+  st          String // auto | edited | verified
+  boxX        Int
+  boxY        Int
+  boxW        Int
+  boxH        Int
+  balX        Int
+  balY        Int
+  zone        String
+  raw         String?
+  disp        String?
+  manual      Boolean      @default(false)
+  corrections Correction[]
+}
+
+// A reviewer correction: the quiet training-data asset (original OCR vs human fix).
+model Correction {
+  id               String         @id @default(cuid())
+  characteristicId String
+  characteristic   Characteristic @relation(fields: [characteristicId], references: [id], onDelete: Cascade)
+  original         String
+  corrected        String
+  userInitials     String?
+  createdAt        DateTime       @default(now())
+}
+
+model Job {
+  id         String    @id @default(cuid())
+  documentId String?
+  document   Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  doc        String
+  vendor     String
+  stage      Int       @default(0) // 0 LOCATE 1 READ 2 PARSE 3 BALLOON
+  pct        Int       @default(0)
+  status     String    @default("running") // running | done | failed
+  error      String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+}
+
+model ExportRecord {
+  id         String    @id @default(cuid())
+  documentId String?
+  document   Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  file       String
+  tpl        String
+  doc        String
+  by         String
+  at         String
+  size       String
+  path       String?
+  createdAt  DateTime  @default(now())
+}
+
+model TeamMember {
+  id           String  @id @default(cuid())
+  initials     String
+  name         String
+  role         String
+  color        String
+  email        String? @unique
+  passwordHash String?
+}
+
+model Setting {
+  key   String @id
+  value String
+}
+
+// --- internal ops (admin portal) ------------------------------------------
+
+// Extraction model registry with license governance. PROD rollout is blocked
+// for RESEARCH-licensed weights (the license swap gate, enforced server-side).
+model ModelVersion {
+  id        String   @id @default(cuid())
+  name      String
+  stage     String // Locate | Read | Parse
+  version   String
+  license   String // RESEARCH | COMMERCIAL
+  status    String   @default("eval") // eval | staged | prod
+  rollout   Int      @default(0) // percent 0..100
+  recall    Float?
+  createdAt DateTime @default(now())
+}
+
+// Product analytics — the activation funnel (app_open → upload → extract → verify → export).
+model AnalyticsEvent {
+  id           String   @id @default(cuid())
+  type         String
+  meta         String?
+  userInitials String?
+  createdAt    DateTime @default(now())
+}
+
+// Append-only audit trail for operator + override actions.
+model AuditEvent {
+  id        String   @id @default(cuid())
+  actor     String
+  action    String
+  target    String?
+  detail    String?
+  createdAt DateTime @default(now())
+}
+
+// Review-queue items that belong to a still-processing doc (no full doc yet).
+model ReviewExtra {
+  id   String @id @default(cuid())
+  doc  String
+  zone String
+  type String
+  val  String
+  conf Float
+  st   String
+}

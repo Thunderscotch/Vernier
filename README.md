@@ -1,36 +1,55 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Vernier — OCR & Ballooning
 
-## Getting Started
+Upload an engineering drawing → extract its dimensional **characteristics** → **balloon** them →
+review low-confidence reads → **export** an inspection report (ballooned PDF, Excel, FAI Form 3).
+Built from the Vernier design with Next.js.
 
-First, run the development server:
+## Surfaces
+
+| Route | Who | What |
+|---|---|---|
+| `/` | public | Marketing landing page |
+| `/login` | public | Sign in |
+| `/app` | any authenticated user | The ballooning workspace + all product screens |
+| `/admin` | ops roles (ADMIN / REVIEWER) | Internal operator portal — jobs, model registry, quality, audit |
+
+## Stack
+
+- **Next.js 16** (App Router, TypeScript) · **React 19** · **Tailwind v4** + the design's CSS-variable tokens
+- **Prisma** + **SQLite** (dev) — swap the datasource for Postgres/Mongo in prod
+- **Auth**: JWT session cookie (`jose`) + bcrypt, role-gated by middleware
+- **Extraction pipeline**: `unpdf` (digital-PDF text) + a staged `LOCATE→READ→PARSE→BALLOON` contract; a GPU model plugs in behind it
+- **Exports**: `exceljs` (xlsx) + `pdf-lib` (pdf)
+- Storage on local disk (swap for S3/MinIO); in-process job queue (swap for Redis)
+
+## Quick start
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install                 # also runs `prisma generate`
+cp .env.example .env        # set AUTH_SECRET
+npm run db:push             # create the SQLite schema
+npm run db:seed             # load the sample drawing + demo users
+npm run dev                 # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+**Demo logins** (password `vernier1234`): `ananya@vernier.dev` (QC), `mihir@vernier.dev`
+(Reviewer), `rohan@vernier.dev` (Admin).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- `npm run dev` — dev server
+- `npm run build` — `prisma generate && next build`
+- `npm start` — production server
+- `npm run typecheck` / `npm run lint`
+- `npm run db:push` / `npm run db:seed`
 
-## Learn More
+## Production notes
 
-To learn more about Next.js, take a look at the following resources:
+1. Set `AUTH_SECRET` to a long random value and `DATABASE_URL` to a managed Postgres.
+2. `npm run build && npm start` (or the Docker image — see `Dockerfile`).
+3. Run `prisma migrate deploy` (or `db:push`) then `db:seed` against the prod DB once.
+4. Swap points, each behind a single module: storage (`src/lib/storage.ts` → S3/MinIO),
+   queue (in-process → Redis/BullMQ), extraction model (`src/lib/ocr/pipeline.ts` READ stage →
+   the GPU `/locate /read /parse` service).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See [RUNBOOK.md](RUNBOOK.md) for operations.

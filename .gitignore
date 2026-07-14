@@ -39,3 +39,16 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+.gstack/
+
+# vernier local data
+/uploads
+/prisma/*.db
+/prisma/*.db-journal
+
+# downloaded OCR model (tesseract fetches on first run)
+/eng.traineddata
+
+# agent tooling state
+/.swarm/
+/.claude-flow/

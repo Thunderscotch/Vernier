@@ -1,0 +1,127 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { prisma } from "@/lib/db";
+import { parseDrawingCallout, type ParsedChar } from "./parse";
+import { toDrawingImage } from "./raster";
+import { ocrLines, type OcrLine } from "./ocr";
+
+// The extraction pipeline: LOCATE (rasterize) → READ (OCR) → PARSE (grammar)
+// → BALLOON (number + place). Real work for uploaded drawings; the sample
+// path just re-affirms its bundled characteristics. A GPU Locate/Read model
+// would slot in behind toDrawingImage/ocrLines behind this same staged contract.
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function setJob(id: string, data: any) {
+  try {
+    await prisma.job.update({ where: { id }, data });
+  } catch {
+    /* job may be gone */
+  }
+}
+
+export type PlacedCallout = {
+  p: ParsedChar;
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  balX: number;
+  balY: number;
+  conf: number;
+};
+
+// READ + PARSE + placement for one rendered drawing image, without numbering
+// or persistence. Shared by the upload pipeline and the recheck route.
+export async function recognizePlaced(pngPath: string): Promise<PlacedCallout[]> {
+  const lines: OcrLine[] = await ocrLines(pngPath);
+  const parsed = lines
+    .map((l) => ({ l, p: parseDrawingCallout(l.text) }))
+    .filter((x): x is { l: OcrLine; p: ParsedChar } => !!x.p);
+  return parsed
+    .sort((a, b) => a.l.cy - b.l.cy || a.l.cx - b.l.cx)
+    .map((x) => {
+      const bw = Math.max(44, Math.round(x.l.w));
+      const bh = Math.max(20, Math.round(x.l.h));
+      const boxX = Math.round(x.l.cx - bw / 2);
+      const boxY = Math.round(x.l.cy - bh / 2);
+      return {
+        p: x.p,
+        boxX,
+        boxY,
+        boxW: bw,
+        boxH: bh,
+        balX: Math.max(6, boxX - 26),
+        balY: Math.max(14, boxY - 4),
+        conf: Math.min(x.p.conf, Math.max(0.5, x.l.conf || x.p.conf)),
+      };
+    });
+}
+
+export async function runPipeline(
+  jobId: string,
+  documentId: string,
+  opts: { sample?: boolean; filePath?: string; mime?: string },
+): Promise<void> {
+  try {
+    await setJob(jobId, { stage: 0, pct: 10 });
+
+    if (opts.sample) {
+      await sleep(500);
+      await setJob(jobId, { stage: 1, pct: 42 });
+      await sleep(500);
+      await setJob(jobId, { stage: 2, pct: 72 });
+      await sleep(400);
+      await setJob(jobId, { stage: 3, pct: 90 });
+      const needs = await prisma.characteristic.count({ where: { documentId, st: "auto", conf: { lt: 0.95 } } });
+      await prisma.document.update({ where: { id: documentId }, data: { statusText: `NEEDS REVIEW · ${needs}`, status: "review" } });
+      await sleep(400);
+      await setJob(jobId, { stage: 3, pct: 100, status: "done" });
+      return;
+    }
+
+    if (!opts.filePath) throw new Error("no file");
+
+    // LOCATE — render the drawing to a canvas-ready image
+    const { pngPath, width, height } = await toDrawingImage(opts.filePath, opts.mime || "");
+    await setJob(jobId, { stage: 0, pct: 26 });
+
+    // READ + PARSE — OCR the callouts, run the grammar over each line
+    await setJob(jobId, { stage: 1, pct: 46 });
+    const placedRaw = await recognizePlaced(pngPath);
+
+    // BALLOON — number in reading order (top→bottom, left→right)
+    await setJob(jobId, { stage: 3, pct: 90 });
+    const placed = placedRaw.map((x, i) => ({ ...x, n: i + 1 }));
+
+    if (placed.length) {
+      await prisma.characteristic.createMany({
+        data: placed.map((x) => ({
+          documentId, n: x.n, sheet: 1, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
+          tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
+          boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
+          raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,
+        })),
+      });
+    }
+
+    const needs = placed.filter((x) => x.conf < 0.95).length;
+    await prisma.document.update({
+      where: { id: documentId },
+      data: {
+        status: placed.length ? "review" : "fail",
+        statusText: placed.length ? `NEEDS REVIEW · ${needs}` : "NO CALLOUTS FOUND",
+        charCount: placed.length,
+        sheets: 1,
+        imagePath: pngPath,
+        imageW: width,
+        imageH: height,
+        fileMime: opts.mime ?? null,
+      },
+    });
+
+    await sleep(300);
+    await setJob(jobId, { stage: 3, pct: 100, status: "done" });
+  } catch (e) {
+    await setJob(jobId, { status: "failed", error: String(e).slice(0, 200) });
+  }
+}

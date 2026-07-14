@@ -1,0 +1,1614 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import React from "react";
+import { sx } from "@/lib/ui";
+import { HiddenDefs } from "./parts/HiddenDefs";
+import { renderRail } from "./parts/Rail";
+import { renderWorkspace } from "./parts/Workspace";
+import {
+  renderDashboard,
+  renderDocuments,
+  renderReview,
+  renderExports,
+  renderProjects,
+  renderSettings,
+} from "./parts/Screens";
+import { renderModals } from "./parts/Modals";
+
+export type Char = {
+  id: string;
+  n: number;
+  sheet: number;
+  type: string;
+  pre?: string;
+  nom?: string;
+  sym: string;
+  tp?: string;
+  tm?: string;
+  suf?: string;
+  unit: string;
+  conf: number;
+  st: string;
+  box: number[];
+  bal: number[];
+  zone: string;
+  raw?: string;
+  disp?: string;
+  manual?: boolean;
+};
+
+type Rgx = {
+  id: string;
+  doc: string;
+  zone: string;
+  type: string;
+  val: string;
+  conf: number;
+  st: string;
+};
+
+type Drag = { x1: number; y1: number; x2: number; y2: number } | null;
+
+type S = {
+  screen: string;
+  railMin: boolean;
+  chars: Char[];
+  rgx: Rgx[];
+  selId: string | null;
+  hovId: string | null;
+  multi: string[];
+  editId: string | null;
+  eNom: string;
+  eTp: string;
+  eTm: string;
+  filter: string;
+  sortConf: boolean;
+  compact: boolean | null;
+  view: string;
+  sheet: number;
+  tool: string;
+  zoom: number | null;
+  saved: string;
+  toast: string | null;
+  palOpen: boolean;
+  pq: string;
+  pIdx: number;
+  upOpen: boolean;
+  upFiles: { name: string; path: string }[];
+  upStage: number;
+  confirmOpen: boolean;
+  docQuery: string;
+  qSel: number;
+  qEditKey: string | null;
+  qVal: string;
+  cleared: number;
+  measure: Drag;
+  lasso: Drag;
+  addBox: Drag;
+  tpl: string;
+  hist: any[];
+  jobs: { doc: string; vendor: string; stage: number; pct: number }[];
+  numScheme: string;
+  shapeOv: string | null;
+  balSize: string;
+  themeOv: string | null;
+  winW: number;
+  panelOpen: boolean;
+  rechecking: boolean;
+  docsData: any[] | null;
+  teamData: any[] | null;
+  sessionUser: { name: string; role: string; initials: string } | null;
+  onboarded: boolean;
+  hasUploads: boolean;
+  activeDoc: { id: string; drgNo: string; title: string; revision?: string; sheets: number; isSample: boolean; hasImage: boolean; imageW: number; imageH: number } | null;
+};
+
+const ROLE_LABEL: Record<string, string> = { "QC ENGINEER": "QC Engineer", REVIEWER: "Reviewer", ADMIN: "Admin" };
+
+const FALLBACK_TEAM = [
+  { initials: "AI", name: "Ananya Iyer", role: "QC ENGINEER", color: "#2456A6" },
+  { initials: "MK", name: "Mihir Kulkarni", role: "REVIEWER", color: "#5A6672" },
+  { initials: "RS", name: "Rohan Sharma", role: "ADMIN", color: "#10161B" },
+];
+
+const HALOS = true;
+
+export default class Vernier extends React.Component<Record<string, never>, S> {
+  wrapRef = React.createRef<HTMLDivElement>();
+  listRef = React.createRef<HTMLDivElement>();
+  svgRef = React.createRef<SVGSVGElement>();
+  eRef = React.createRef<HTMLInputElement>();
+  palRef = React.createRef<HTMLInputElement>();
+  fileRef = React.createRef<HTMLInputElement>();
+  undoStack: string[] = [];
+  charSeq = 17;
+  keyH?: (e: KeyboardEvent) => void;
+  toastT?: ReturnType<typeof setTimeout>;
+  upT?: ReturnType<typeof setInterval>;
+  measT?: ReturnType<typeof setTimeout>;
+
+  state: S = {
+    screen: "dashboard",
+    railMin: false,
+    chars: [
+      { id: "c1", n: 1, sheet: 1, type: "DIA", pre: "Ø", nom: "120.0", sym: "±", tp: "0.5", tm: "0.5", unit: "mm", conf: 0.99, st: "verified", box: [244, 283, 116, 24], bal: [222, 258], zone: "B2" },
+      { id: "c2", n: 2, sheet: 1, type: "DIA", pre: "Ø", nom: "95.0", sym: "±", tp: "0.2", tm: "0.2", suf: " B.C.", unit: "mm", conf: 0.98, st: "verified", box: [492, 296, 142, 24], bal: [658, 302], zone: "B3" },
+      { id: "c3", n: 3, sheet: 1, type: "DIA", pre: "6× Ø", nom: "9.0", sym: "+/-", tp: "0.2", tm: "0", unit: "mm", conf: 0.97, st: "verified", box: [540, 508, 132, 24], bal: [694, 514], zone: "C3" },
+      { id: "c4", n: 4, sheet: 1, type: "DIA", pre: "Ø", nom: "45.0", sym: "lim", tp: "0.025", tm: "0", suf: " H7", unit: "mm", conf: 0.86, st: "auto", box: [218, 537, 96, 24], bal: [198, 515], zone: "C1" },
+      { id: "c5", n: 5, sheet: 1, type: "ANG", nom: "60.0", sym: "±", tp: "0.5", tm: "0.5", suf: "°", unit: "deg", conf: 0.91, st: "auto", box: [420, 559, 110, 24], bal: [550, 586], zone: "C2" },
+      { id: "c6", n: 6, sheet: 1, type: "LIN", nom: "18.0", sym: "±", tp: "0.1", tm: "0.1", unit: "mm", conf: 0.99, st: "verified", box: [960, 267, 88, 24], bal: [1072, 258], zone: "B5" },
+      { id: "c7", n: 7, sheet: 1, type: "LIN", nom: "32.0", sym: "±", tp: "0.3", tm: "0.3", unit: "mm", conf: 0.96, st: "edited", box: [988, 591, 90, 24], bal: [1100, 582], zone: "C5" },
+      { id: "c8", n: 8, sheet: 1, type: "DIA", pre: "Ø", nom: "70.0", sym: "±", tp: "0.2", tm: "0.2", unit: "mm", conf: 0.98, st: "auto", box: [1052, 330, 106, 24], bal: [1182, 340], zone: "B5" },
+      { id: "c9", n: 9, sheet: 1, type: "CHM", nom: "1.0", sym: "none", suf: " × 45°", unit: "mm", conf: 0.83, st: "auto", box: [1052, 408, 88, 24], bal: [1164, 418], zone: "B5" },
+      { id: "c10", n: 10, sheet: 1, type: "RAD", pre: "R", nom: "5.0", sym: "none", unit: "mm", conf: 0.97, st: "auto", box: [1006, 526, 58, 24], bal: [1086, 534], zone: "C5" },
+      { id: "c11", n: 11, sheet: 1, type: "SRF", pre: "Ra ", nom: "1.6", sym: "none", raw: "Ra 16", unit: "", conf: 0.74, st: "auto", box: [920, 372, 54, 26], bal: [898, 352], zone: "B5" },
+      { id: "c12", n: 12, sheet: 1, type: "THD", pre: "2× M", nom: "8", sym: "none", suf: "×1.25 - 6H", unit: "mm", conf: 0.93, st: "auto", box: [556, 382, 156, 24], bal: [734, 390], zone: "B3" },
+      { id: "c13", n: 13, sheet: 1, type: "GDT", disp: "⌖ Ø0.2 Ⓜ A B", raw: "⌖ Ø0.2 A B", sym: "fcf", unit: "", conf: 0.72, st: "auto", box: [540, 536, 152, 26], bal: [716, 568], zone: "C3" },
+      { id: "c14", n: 14, sheet: 2, type: "LIN", nom: "2.5", sym: "+/-", tp: "0.1", tm: "0", unit: "mm", conf: 0.96, st: "auto", box: [650, 349, 100, 22], bal: [630, 326], zone: "B3" },
+      { id: "c15", n: 15, sheet: 2, type: "LIN", nom: "1.15", sym: "±", tp: "0.05", tm: "0.05", unit: "mm", conf: 0.82, st: "auto", box: [820, 388, 100, 22], bal: [942, 396], zone: "B4" },
+      { id: "c16", n: 16, sheet: 2, type: "RAD", pre: "R", nom: "0.3", sym: "none", suf: " MAX", unit: "mm", conf: 0.95, st: "auto", box: [556, 439, 86, 22], bal: [536, 418], zone: "C3" },
+    ],
+    rgx: [],
+    selId: null,
+    hovId: null,
+    multi: [],
+    editId: null,
+    eNom: "",
+    eTp: "",
+    eTm: "",
+    filter: "all",
+    sortConf: false,
+    compact: null,
+    view: "balloons",
+    sheet: 1,
+    tool: "select",
+    zoom: null,
+    saved: "14:31:07",
+    toast: null,
+    palOpen: false,
+    pq: "",
+    pIdx: 0,
+    upOpen: false,
+    upFiles: [],
+    upStage: -1,
+    confirmOpen: false,
+    docQuery: "",
+    qSel: 0,
+    qEditKey: null,
+    qVal: "",
+    cleared: 0,
+    measure: null,
+    lasso: null,
+    addBox: null,
+    tpl: "pdf",
+    hist: [],
+    jobs: [],
+    numScheme: "raster",
+    shapeOv: null,
+    balSize: "M",
+    themeOv: null,
+    winW: 1440,
+    panelOpen: false,
+    rechecking: false,
+    docsData: null,
+    teamData: null,
+    sessionUser: null,
+    onboarded: true,
+    hasUploads: false,
+    activeDoc: null,
+  };
+
+  docW() {
+    return this.state.activeDoc?.imageW || 1400;
+  }
+  docH() {
+    return this.state.activeDoc?.imageH || 950;
+  }
+  openDocument(id: string) {
+    this.apiGet(`/api/documents/${id}`)
+      .then((d) => {
+        if (!d || !d.id) {
+          this.toast("COULD NOT OPEN DOCUMENT");
+          return;
+        }
+        this.liveDocId = d.id;
+        this.setState(
+          {
+            activeDoc: { id: d.id, drgNo: d.drgNo, title: d.title, revision: d.revision, sheets: d.sheets, isSample: !!d.isSample, hasImage: !!d.hasImage, imageW: d.imageW || 1400, imageH: d.imageH || 950 },
+            chars: d.chars || [],
+            screen: "workspace",
+            sheet: 1,
+            selId: null,
+            multi: [],
+            editId: null,
+            zoom: null,
+            panelOpen: false,
+          },
+          () => setTimeout(() => this.zoomFit(), 60),
+        );
+        this.track("open", d.drgNo);
+      })
+      .catch(() => this.toast("COULD NOT OPEN DOCUMENT"));
+  }
+
+  resizeH?: () => void;
+  upJob?: string;
+  upSample?: boolean;
+  upDoc?: string;
+  liveDocId?: string;
+
+  // ---- data layer (real DB via /api) ----------------------------------
+  async loadData() {
+    try {
+      const d = await this.apiGet("/api/bootstrap");
+      const st: Partial<S> = {};
+      // Assign arrays unconditionally (even when empty) so a hidden demo's data never
+      // lingers — e.g. an upload that is still processing returns chars:[] and must
+      // clear the demo's 16 chars, not keep them.
+      if (Array.isArray(d.chars)) st.chars = d.chars;
+      if (Array.isArray(d.rgx)) st.rgx = d.rgx;
+      if (Array.isArray(d.jobs)) st.jobs = d.jobs;
+      if (Array.isArray(d.hist)) st.hist = d.hist;
+      if (Array.isArray(d.docs)) st.docsData = d.docs;
+      if (typeof d.hasUploads === "boolean") st.hasUploads = d.hasUploads;
+      // Primary doc = newest upload if any, else the demo. Drives pre-open actions
+      // (verify-all / add-char / export) that fall back to liveDocId.
+      this.liveDocId = d.primaryDocId ?? undefined;
+      if (Array.isArray(d.team)) st.teamData = d.team;
+      const s = d.settings || {};
+      if (s.numberingScheme) st.numScheme = s.numberingScheme;
+      if (s.balloonShape) st.shapeOv = s.balloonShape;
+      if (s.balloonSize) st.balSize = s.balloonSize;
+      if (s.theme) st.themeOv = s.theme;
+      if (st.chars) this.charSeq = Math.max(17, ...(st.chars as Char[]).map((c) => Number(String(c.id).replace(/\D/g, "")) || 0)) + 1;
+      this.setState(st as S);
+    } catch {
+      /* offline: keep seeded state */
+    }
+  }
+  apiSend(path: string, method: string, body: any) {
+    fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+  }
+  // Companion GET: resolves parsed JSON, throws on non-OK so callers catch uniformly.
+  async apiGet(path: string): Promise<any> {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error(String(r.status));
+    return r.json();
+  }
+
+  componentDidMount() {
+    this.keyH = (e) => this.onKey(e);
+    window.addEventListener("keydown", this.keyH);
+    this.resizeH = () => this.setState({ winW: window.innerWidth });
+    window.addEventListener("resize", this.resizeH);
+    this.setState({ winW: window.innerWidth });
+    this.loadData();
+    this.apiGet("/api/auth/me")
+      .then((u) => {
+        if (u && u.name) this.setState({ sessionUser: u });
+      })
+      .catch(() => {});
+    this.track("app_open");
+    try {
+      if (!localStorage.getItem("vernier_onboarded")) this.setState({ onboarded: false });
+    } catch {
+      /* storage unavailable */
+    }
+    this.syncTheme();
+    setTimeout(() => {
+      if (this.state.zoom == null) this.zoomFit();
+    }, 80);
+    // In-progress jobs come straight from bootstrap (real running jobs); the dashboard
+    // shows that snapshot. No client-side fake progress animation.
+  }
+
+  componentDidUpdate() {
+    this.syncTheme();
+  }
+
+  syncTheme() {
+    try {
+      document.documentElement.setAttribute("data-theme", this.themeV());
+    } catch {
+      /* noop */
+    }
+  }
+
+  componentWillUnmount() {
+    if (this.keyH) window.removeEventListener("keydown", this.keyH);
+    if (this.resizeH) window.removeEventListener("resize", this.resizeH);
+    clearTimeout(this.toastT);
+    clearInterval(this.upT);
+  }
+
+  // ---- helpers ---------------------------------------------------------
+  nowStamp() {
+    return new Date().toTimeString().slice(0, 8);
+  }
+  disp(c: Char) {
+    if (c.disp != null) return c.disp;
+    let s = (c.pre || "") + c.nom;
+    if (c.sym === "±") s += " ±" + c.tp;
+    else if (c.sym === "+/-") s += " +" + c.tp + "/-" + (c.tm || "0");
+    return s + (c.suf || "");
+  }
+  confCol(c: Char) {
+    if (c.st === "edited") return "#2456A6";
+    if (c.st === "verified") return "#1E8A5A";
+    return c.conf >= 0.95 ? "#1E8A5A" : c.conf >= 0.8 ? "#B8860B" : "#C43C2E";
+  }
+  needs(c: Char) {
+    return c.st === "auto" && c.conf < 0.95;
+  }
+  toast(msg: string) {
+    clearTimeout(this.toastT);
+    this.setState({ toast: msg });
+    this.toastT = setTimeout(() => this.setState({ toast: null }), 3400);
+  }
+  pushUndo() {
+    const s = this.state;
+    this.undoStack.push(JSON.stringify({ chars: s.chars, rgx: s.rgx, cleared: s.cleared }));
+    if (this.undoStack.length > 60) this.undoStack.shift();
+  }
+  doUndo() {
+    const j = this.undoStack.pop();
+    if (!j) {
+      this.toast("NOTHING TO UNDO");
+      return;
+    }
+    const o = JSON.parse(j);
+    this.setState({ chars: o.chars, rgx: o.rgx, cleared: o.cleared, saved: this.nowStamp() });
+    this.toast("UNDONE");
+  }
+  mut(fn: (chars: Char[]) => void, extra?: Partial<S>) {
+    this.pushUndo();
+    const chars = this.state.chars.map((c) => ({ ...c }));
+    fn(chars);
+    this.setState(Object.assign({ chars, saved: this.nowStamp() }, extra || {}) as S);
+  }
+  visible() {
+    const s = this.state;
+    const list = s.chars.filter((c) =>
+      s.filter === "all"
+        ? true
+        : s.filter === "needs"
+          ? this.needs(c)
+          : s.filter === "edited"
+            ? c.st === "edited"
+            : c.st === "verified",
+    );
+    return [...list].sort(s.sortConf ? (a, b) => a.conf - b.conf : (a, b) => a.n - b.n);
+  }
+  compactV() {
+    const s = this.state;
+    return s.compact != null ? s.compact : false;
+  }
+  rowH() {
+    return this.compactV() ? 30 : 38;
+  }
+  zoomV() {
+    return this.state.zoom == null ? 0.62 : this.state.zoom;
+  }
+  shapeV() {
+    return this.state.shapeOv || "circle";
+  }
+  themeV() {
+    return this.state.themeOv || "light";
+  }
+  uiCol(c: Char) {
+    const m: Record<string, string> = {
+      "#2456A6": "var(--blue)",
+      "#1E8A5A": "var(--pass)",
+      "#B8860B": "var(--warn)",
+      "#C43C2E": "var(--fail)",
+    };
+    return m[this.confCol(c)] || "var(--ink)";
+  }
+  balR() {
+    return this.state.balSize === "S" ? 13 : this.state.balSize === "L" ? 19 : 16;
+  }
+  zoomFit() {
+    const el = this.wrapRef.current;
+    if (!el) return;
+    const z = Math.max(0.05, Math.min(2, (el.clientWidth - 80) / this.docW()));
+    this.setState({ zoom: Math.round(z * 100) / 100 });
+  }
+  zoomStep(d: number) {
+    const steps = [0.4, 0.5, 0.62, 0.75, 0.9, 1, 1.15, 1.35, 1.6, 2];
+    const z = this.zoomV();
+    let i = 0;
+    for (let k = 0; k < steps.length; k++) {
+      if (Math.abs(steps[k] - z) < Math.abs(steps[i] - z)) i = k;
+    }
+    this.setState({ zoom: steps[Math.max(0, Math.min(steps.length - 1, i + d))] });
+  }
+
+  selectChar(id: string) {
+    const c = this.state.chars.find((x) => x.id === id);
+    if (!c) return;
+    this.setState({ selId: id, multi: [], sheet: c.sheet }, () => {
+      this.scrollCanvasTo(c);
+      this.scrollTableTo(id);
+    });
+  }
+  scrollCanvasTo(c: Char) {
+    const el = this.wrapRef.current;
+    if (!el) return;
+    const z = this.zoomV();
+    const cx = (c.box[0] + c.box[2] / 2) * z + 40,
+      cy = (c.box[1] + c.box[3] / 2) * z + 40;
+    el.scrollTo({ left: Math.max(0, cx - el.clientWidth / 2), top: Math.max(0, cy - el.clientHeight / 2), behavior: "smooth" });
+  }
+  scrollTableTo(id: string) {
+    const el = this.listRef.current;
+    if (!el) return;
+    const list = this.visible();
+    const i = list.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const rh = this.rowH() + 1;
+    const y = i * rh;
+    if (y < el.scrollTop || y + rh > el.scrollTop + el.clientHeight)
+      el.scrollTo({ top: Math.max(0, y - el.clientHeight / 2), behavior: "smooth" });
+  }
+
+  startEdit(id: string) {
+    const c = this.state.chars.find((x) => x.id === id);
+    if (!c) return;
+    this.setState(
+      { editId: id, selId: id, eNom: c.disp != null ? c.disp : c.nom || "", eTp: c.tp || "", eTm: c.tm || "" },
+      () => {
+        const el = this.eRef.current;
+        if (el) {
+          el.focus();
+          el.select();
+        }
+      },
+    );
+  }
+  commitEdit() {
+    const s = this.state;
+    if (!s.editId) return;
+    const id = s.editId;
+    const cur = s.chars.find((x) => x.id === id);
+    this.mut(
+      (chars) => {
+        const c = chars.find((x) => x.id === s.editId);
+        if (!c) return;
+        if (c.disp != null) {
+          c.disp = s.eNom || c.disp;
+        } else {
+          c.nom = s.eNom || c.nom;
+          c.tp = s.eTp;
+          c.tm = s.eTm;
+        }
+        c.st = "edited";
+      },
+      { editId: null },
+    );
+    if (cur) {
+      const body = cur.disp != null ? { action: "edit", disp: s.eNom || cur.disp } : { action: "edit", nom: s.eNom || cur.nom, tp: s.eTp, tm: s.eTm };
+      this.apiSend(`/api/characteristics/${id}`, "PATCH", body);
+    }
+  }
+  verify(id: string) {
+    this.mut((chars) => {
+      const c = chars.find((x) => x.id === id);
+      if (c) c.st = c.st === "verified" ? "auto" : "verified";
+    });
+    this.apiSend(`/api/characteristics/${id}`, "PATCH", { action: "verify" });
+    this.track("verify");
+  }
+  verifyMany(ids: string[]) {
+    this.mut(
+      (chars) => {
+        chars.forEach((c) => {
+          if (ids.indexOf(c.id) >= 0) c.st = "verified";
+        });
+      },
+      { multi: [] },
+    );
+    this.toast(ids.length + " VERIFIED");
+  }
+  persistVerifyAll() {
+    if (this.liveDocId) this.apiSend(`/api/documents/${this.liveDocId}/verify-all`, "POST", {});
+  }
+  verifyAll() {
+    const n = this.state.chars.filter((c) => this.needs(c)).length;
+    if (n > 0) {
+      this.setState({ confirmOpen: true });
+      return;
+    }
+    this.mut((chars) => chars.forEach((c) => (c.st = "verified")));
+    this.persistVerifyAll();
+    this.toast("ALL 16 CHARACTERISTICS VERIFIED");
+  }
+  overrideVerify() {
+    this.mut((chars) => chars.forEach((c) => (c.st = "verified")), { confirmOpen: false });
+    this.persistVerifyAll();
+    this.toast("VERIFIED WITH OVERRIDE — LOGGED");
+  }
+  renumber() {
+    const ordered = [...this.state.chars].sort((a, b) => a.sheet - b.sheet || a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+    const items = ordered.map((c, i) => ({ id: c.id, n: i + 1 }));
+    this.mut((chars) => {
+      ordered.forEach((c, i) => {
+        const t = chars.find((x) => x.id === c.id);
+        if (t) t.n = i + 1;
+      });
+    });
+    this.apiSend("/api/characteristics", "PATCH", { items });
+    this.toast("RENUMBERED IN READING ORDER");
+  }
+  addChar(box: number[], bal: number[]) {
+    this.pushUndo();
+    const id = "c" + this.charSeq++ + "-" + Date.now().toString(36);
+    const chars = this.state.chars.map((c) => ({ ...c }));
+    const ns = chars.map((c) => c.n);
+    const n = (ns.length ? Math.max.apply(null, ns) : 0) + 1;
+    const nc: Char = {
+      id,
+      n,
+      sheet: this.state.sheet,
+      type: "LIN",
+      disp: "—",
+      sym: "fcf",
+      unit: "mm",
+      conf: 1,
+      st: "edited",
+      box,
+      bal,
+      zone: "—",
+      manual: true,
+    };
+    chars.push(nc);
+    this.setState({ chars, tool: "select", saved: this.nowStamp() }, () => this.startEdit(id));
+    this.apiSend("/api/characteristics", "POST", { ...nc, documentId: this.liveDocId });
+    this.toast("BALLOON " + n + " ADDED — TYPE ITS VALUE");
+  }
+  addAt(x: number, y: number) {
+    // A plain click drops a default-sized box just right of the point.
+    this.addChar([Math.round(x) + 26, Math.round(y) - 13, 110, 26], [Math.round(x), Math.round(y)]);
+  }
+  addRegion(a: { x1: number; y1: number; x2: number; y2: number }) {
+    // A click-drag selects the callout region; the box is the drawn rect and
+    // the balloon sits just left of it.
+    const x = Math.round(Math.min(a.x1, a.x2)),
+      y = Math.round(Math.min(a.y1, a.y2)),
+      w = Math.round(Math.max(24, Math.abs(a.x2 - a.x1))),
+      h = Math.round(Math.max(18, Math.abs(a.y2 - a.y1)));
+    this.addChar([x, y, w, h], [Math.max(6, x - 24), Math.max(14, Math.round(y + h / 2))]);
+  }
+  removeChar(id: string) {
+    const target = this.state.chars.find((c) => c.id === id);
+    if (!target) return;
+    this.pushUndo();
+    // Keep numbers contiguous: renumber the survivors in reading order.
+    const remaining = this.state.chars.filter((c) => c.id !== id).map((c) => ({ ...c }));
+    const ordered = [...remaining].sort((a, b) => a.sheet - b.sheet || a.box[1] - b.box[1] || a.box[0] - b.box[0]);
+    ordered.forEach((c, i) => (c.n = i + 1));
+    const items = ordered.map((c) => ({ id: c.id, n: c.n }));
+    this.setState((prev) => ({
+      chars: remaining,
+      selId: prev.selId === id ? null : prev.selId,
+      editId: prev.editId === id ? null : prev.editId,
+      multi: prev.multi.filter((m) => m !== id),
+      saved: this.nowStamp(),
+    }));
+    this.apiSend(`/api/characteristics/${id}`, "DELETE", {});
+    if (items.length) this.apiSend("/api/characteristics", "PATCH", { items });
+    this.toast("BALLOON " + target.n + " REMOVED");
+  }
+  recheck(mode: "missed" | "full") {
+    if (this.state.rechecking) return;
+    const id = this.state.activeDoc?.id || this.liveDocId;
+    if (!id) {
+      this.toast("RECHECK RUNS ON UPLOADED DRAWINGS");
+      return;
+    }
+    this.setState({ rechecking: true });
+    this.toast(mode === "full" ? "RE-RECOGNIZING THE SHEET…" : "RE-CHECKING FOR MISSED CALLOUTS…");
+    fetch(`/api/documents/${id}/recheck`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .then((data) => {
+        this.pushUndo();
+        const chars = Array.isArray(data.chars) ? data.chars : this.state.chars;
+        this.setState({ chars, rechecking: false, saved: this.nowStamp() });
+        const added = data.added || 0;
+        this.toast(
+          mode === "full"
+            ? "RE-RECOGNIZED — " + chars.length + " CALLOUT" + (chars.length === 1 ? "" : "S")
+            : added
+              ? added + " MISSED CALLOUT" + (added === 1 ? "" : "S") + " ADDED"
+              : "NO NEW CALLOUTS FOUND",
+        );
+      })
+      .catch(() => {
+        this.setState({ rechecking: false });
+        this.toast("RECHECK FAILED — TRY AGAIN");
+      });
+  }
+  nextNeeds() {
+    const list = this.visible();
+    const s = this.state;
+    const start = list.findIndex((x) => x.id === s.selId);
+    for (let k = 1; k <= list.length; k++) {
+      const c = list[(start + k + list.length) % list.length];
+      if (this.needs(c)) {
+        this.selectChar(c.id);
+        return;
+      }
+    }
+    this.toast("NOTHING NEEDS REVIEW");
+  }
+  moveSel(d: number) {
+    const list = this.visible();
+    if (!list.length) return;
+    const i = list.findIndex((x) => x.id === this.state.selId);
+    const j = i < 0 ? (d > 0 ? 0 : list.length - 1) : Math.min(list.length - 1, Math.max(0, i + d));
+    this.selectChar(list[j].id);
+  }
+
+  onKey(e: KeyboardEvent) {
+    const s = this.state;
+    const meta = e.metaKey || e.ctrlKey;
+    const k = e.key;
+    if (meta && k.toLowerCase() === "k") {
+      e.preventDefault();
+      this.setState({ palOpen: !s.palOpen, pq: "", pIdx: 0 }, () => {
+        const el = this.palRef.current;
+        if (el) el.focus();
+      });
+      return;
+    }
+    if (s.palOpen) {
+      if (k === "Escape") this.setState({ palOpen: false });
+      else if (k === "ArrowDown") {
+        e.preventDefault();
+        this.setState({ pIdx: Math.min(this.palItems().length - 1, s.pIdx + 1) });
+      } else if (k === "ArrowUp") {
+        e.preventDefault();
+        this.setState({ pIdx: Math.max(0, s.pIdx - 1) });
+      } else if (k === "Enter") {
+        const it = this.palItems()[s.pIdx];
+        if (it) {
+          this.setState({ palOpen: false, pq: "" });
+          it.run();
+        }
+      }
+      return;
+    }
+    const tag = e.target ? (e.target as HTMLElement).tagName : "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (meta && k.toLowerCase() === "z") {
+      e.preventDefault();
+      this.doUndo();
+      return;
+    }
+    if (meta && k.toLowerCase() === "e") {
+      e.preventDefault();
+      this.setState({ screen: "exports" });
+      return;
+    }
+    if (s.confirmOpen) {
+      if (k === "Escape") this.setState({ confirmOpen: false });
+      return;
+    }
+    if (s.upOpen) {
+      if (k === "Escape") this.closeUpload();
+      return;
+    }
+    if (s.screen === "workspace") {
+      if (k === "j" || k === "J") this.moveSel(1);
+      else if (k === "k" || k === "K") this.moveSel(-1);
+      else if (k === "n" || k === "N") this.nextNeeds();
+      else if (k === "v" || k === "V") {
+        if (s.multi.length) this.verifyMany(s.multi);
+        else if (s.selId) this.verify(s.selId);
+      } else if (k === "Enter") {
+        if (s.selId) {
+          e.preventDefault();
+          this.startEdit(s.selId);
+        }
+      } else if (k === "b" || k === "B") {
+        this.setState({ tool: "add" });
+        this.toast("DRAG A BOX OVER A DIMENSION — OR CLICK TO DROP A BALLOON");
+      } else if (k === "r" || k === "R") this.renumber();
+      else if ((k === "Delete" || k === "Backspace") && s.selId) {
+        e.preventDefault();
+        this.removeChar(s.selId);
+      } else if (k === "Escape") this.setState({ selId: null, multi: [], tool: "select", editId: null, measure: null });
+    } else if (s.screen === "review") {
+      const items = this.queueItems();
+      if (k === "j" || k === "J") this.setState({ qSel: Math.min(items.length - 1, s.qSel + 1) });
+      else if (k === "k" || k === "K") this.setState({ qSel: Math.max(0, s.qSel - 1) });
+      else if (k === "v" || k === "V") {
+        const it = items[s.qSel];
+        if (it) this.queueVerify(it.key);
+      } else if (k === "Enter") {
+        const it = items[s.qSel];
+        if (it) {
+          e.preventDefault();
+          this.queueFix(it.key);
+        }
+      }
+    }
+  }
+
+  svgPt(e: React.MouseEvent | MouseEvent) {
+    const el = this.svgRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * this.docW(), y: ((e.clientY - r.top) / r.height) * this.docH() };
+  }
+  onSvgDown(e: React.MouseEvent) {
+    const s = this.state;
+    if (s.tool === "add") {
+      // Keep start/end in closures — never read this.state.addBox mid-drag
+      // (setState is async; the start point may not be committed yet → NaN).
+      const p = this.svgPt(e);
+      let ex = p.x,
+        ey = p.y;
+      this.setState({ addBox: { x1: p.x, y1: p.y, x2: p.x, y2: p.y } });
+      const mv = (ev: MouseEvent) => {
+        const q = this.svgPt(ev);
+        ex = q.x;
+        ey = q.y;
+        this.setState({ addBox: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", mv);
+        window.removeEventListener("mouseup", up);
+        this.setState({ addBox: null });
+        const A = { x1: p.x, y1: p.y, x2: ex, y2: ey };
+        // Tiny drag == a click: fall back to a default-placed balloon.
+        if (Math.abs(A.x2 - A.x1) < 8 && Math.abs(A.y2 - A.y1) < 8) this.addAt(A.x1, A.y1);
+        else this.addRegion(A);
+      };
+      window.addEventListener("mousemove", mv);
+      window.addEventListener("mouseup", up);
+      return;
+    }
+    if (s.tool === "measure" || s.tool === "lasso") {
+      const p = this.svgPt(e);
+      const key = s.tool;
+      // Keep the live end point in a closure — never read this.state mid-drag
+      // (setState is async; on a fast release the last mousemove may not have
+      // committed yet, which left the lasso rect stale → nothing selected).
+      let ex = p.x,
+        ey = p.y;
+      const st = { x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+      if (key === "measure") this.setState({ measure: st });
+      else this.setState({ lasso: st });
+      const mv = (ev: MouseEvent) => {
+        const q = this.svgPt(ev);
+        ex = q.x;
+        ey = q.y;
+        const cur = { x1: p.x, y1: p.y, x2: q.x, y2: q.y };
+        if (key === "measure") this.setState({ measure: cur });
+        else this.setState({ lasso: cur });
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", mv);
+        window.removeEventListener("mouseup", up);
+        if (key === "lasso") {
+          const x1 = Math.min(p.x, ex),
+            x2 = Math.max(p.x, ex),
+            y1 = Math.min(p.y, ey),
+            y2 = Math.max(p.y, ey);
+          const ids = this.state.chars
+            .filter((c) => c.sheet === this.state.sheet && c.box[0] < x2 && c.box[0] + c.box[2] > x1 && c.box[1] < y2 && c.box[1] + c.box[3] > y1)
+            .map((c) => c.id);
+          this.setState({ lasso: null, multi: ids, selId: ids[0] || null, tool: "select" });
+          if (ids.length) this.toast(ids.length + " SELECTED — V VERIFIES ALL");
+        } else {
+          clearTimeout(this.measT);
+          this.measT = setTimeout(() => this.setState({ measure: null }), 2600);
+        }
+      };
+      window.addEventListener("mousemove", mv);
+      window.addEventListener("mouseup", up);
+      return;
+    }
+    if (s.tool === "pan") {
+      const el = this.wrapRef.current;
+      if (!el) return;
+      const sx0 = e.clientX,
+        sy = e.clientY,
+        l = el.scrollLeft,
+        t = el.scrollTop;
+      const mv = (ev: MouseEvent) => {
+        el.scrollLeft = l - (ev.clientX - sx0);
+        el.scrollTop = t - (ev.clientY - sy);
+      };
+      const up = () => {
+        window.removeEventListener("mousemove", mv);
+        window.removeEventListener("mouseup", up);
+      };
+      window.addEventListener("mousemove", mv);
+      window.addEventListener("mouseup", up);
+      return;
+    }
+    this.setState({ selId: null, multi: [] });
+  }
+  balDown(c: Char, e: React.MouseEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    const start = this.svgPt(e);
+    const orig = [c.bal[0], c.bal[1]];
+    let moved = false;
+    const mv = (ev: MouseEvent) => {
+      const p = this.svgPt(ev);
+      const dx = p.x - start.x,
+        dy = p.y - start.y;
+      if (!moved && Math.hypot(dx, dy) > 4) {
+        moved = true;
+        this.pushUndo();
+      }
+      if (moved) {
+        const chars = this.state.chars.map((x) => (x.id === c.id ? Object.assign({}, x, { bal: [Math.round(orig[0] + dx), Math.round(orig[1] + dy)] }) : x));
+        this.setState({ chars });
+      }
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+      if (!moved) this.selectChar(c.id);
+      else {
+        this.setState({ saved: this.nowStamp() });
+        const cur = this.state.chars.find((x) => x.id === c.id);
+        if (cur) this.apiSend(`/api/characteristics/${c.id}`, "PATCH", { action: "move", balX: cur.bal[0], balY: cur.bal[1] });
+      }
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
+  }
+
+  hexPts(cx: number, cy: number, r: number) {
+    const p = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 180) * (60 * i - 90);
+      p.push((cx + r * Math.cos(a)).toFixed(1) + "," + (cy + r * Math.sin(a)).toFixed(1));
+    }
+    return p.join(" ");
+  }
+  buildOverlay(opts: { static?: boolean; sheet?: number; r?: number }) {
+    const E = React.createElement;
+    const s = this.state;
+    const els: any[] = [];
+    const view = opts.static ? "balloons" : s.view;
+    const halos = HALOS;
+    const shape = this.shapeV();
+    const R = opts.r || this.balR();
+    const list = s.chars.filter((c) => c.sheet === (opts.sheet || s.sheet));
+    list.forEach((c) => {
+      const b = c.box;
+      const sel = !opts.static && (c.id === s.selId || s.multi.indexOf(c.id) >= 0);
+      const hov = !opts.static && c.id === s.hovId;
+      const col = this.confCol(c);
+      const nd = this.needs(c);
+      if (!opts.static && view !== "balloons") {
+        els.push(E("rect", { key: c.id + "bx", x: b[0] - 3, y: b[1] - 3, width: b[2] + 6, height: b[3] + 6, rx: 3, fill: col, fillOpacity: 0.06, stroke: col, strokeWidth: 1.3, strokeOpacity: 0.85 }));
+        if (view === "raw") els.push(E("text", { key: c.id + "rw", x: b[0] - 2, y: b[1] - 9, fill: "#2456A6", style: { font: "500 12px 'IBM Plex Mono',monospace" } }, (c.raw || this.disp(c)) + " · " + c.conf.toFixed(2)));
+      }
+      if (!opts.static && view === "balloons" && nd && halos && !sel) {
+        els.push(E("rect", { key: c.id + "hl", x: b[0] - 5, y: b[1] - 5, width: b[2] + 10, height: b[3] + 10, rx: 4, fill: col, fillOpacity: 0.07, stroke: col, strokeWidth: 1.6, strokeOpacity: 0.55, style: { animation: "haloIn 1.1s ease 1" } }));
+      }
+      if (sel) els.push(E("rect", { key: c.id + "sl", x: b[0] - 6, y: b[1] - 6, width: b[2] + 12, height: b[3] + 12, rx: 4, fill: "none", stroke: "#2456A6", strokeWidth: 2 }));
+      else if (hov) els.push(E("rect", { key: c.id + "hv", x: b[0] - 5, y: b[1] - 5, width: b[2] + 10, height: b[3] + 10, rx: 4, fill: "#2456A6", fillOpacity: 0.05, stroke: "#2456A6", strokeWidth: 1.2, strokeOpacity: 0.55 }));
+      if (view === "balloons") {
+        const bx = c.bal[0],
+          by = c.bal[1];
+        const tx = Math.max(b[0], Math.min(bx, b[0] + b[2])),
+          ty = Math.max(b[1], Math.min(by, b[1] + b[3]));
+        const dx = tx - bx,
+          dy = ty - by,
+          L = Math.hypot(dx, dy) || 1;
+        if (L > R + 2) els.push(E("line", { key: c.id + "ld", x1: bx + (dx / L) * R, y1: by + (dy / L) * R, x2: tx, y2: ty, stroke: "#F25C05", strokeWidth: 1.3 }));
+        const balProps: any = { key: c.id + "bl", style: { cursor: opts.static ? "default" : "pointer" } };
+        if (!opts.static) {
+          balProps.onMouseDown = (e: React.MouseEvent) => this.balDown(c, e);
+          balProps.onDoubleClick = () => this.startEdit(c.id);
+          balProps.onMouseEnter = () => this.setState({ hovId: c.id });
+          balProps.onMouseLeave = () => this.setState({ hovId: null });
+        }
+        const kids: any[] = [];
+        if (shape === "hexagon") kids.push(E("polygon", { key: "s", points: this.hexPts(bx, by, sel ? R + 2 : R), fill: sel ? "#F25C05" : "#FFFFFF", stroke: "#F25C05", strokeWidth: hov && !sel ? 2.6 : 2 }));
+        else kids.push(E("circle", { key: "s", cx: bx, cy: by, r: sel ? R + 2 : R, fill: sel ? "#F25C05" : "#FFFFFF", stroke: "#F25C05", strokeWidth: hov && !sel ? 2.6 : 2 }));
+        kids.push(E("text", { key: "t", x: bx, y: by + (R >= 16 ? 5 : 4.5), textAnchor: "middle", fill: sel ? "#FFFFFF" : "#10161B", style: { font: "600 " + (R >= 16 ? 14 : 12) + "px 'IBM Plex Mono',monospace", userSelect: "none" } }, String(c.n)));
+        els.push(E("g", balProps, kids));
+      }
+    });
+    if (!opts.static && s.measure) {
+      const m = s.measure;
+      const mm = (Math.hypot(m.x2 - m.x1, m.y2 - m.y1) * (s.sheet === 1 ? 0.5 : 0.1)).toFixed(1);
+      els.push(E("line", { key: "me", x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2, stroke: "#2456A6", strokeWidth: 1.6, strokeDasharray: "7 4" }));
+      els.push(E("circle", { key: "me1", cx: m.x1, cy: m.y1, r: 3.5, fill: "#2456A6" }));
+      els.push(E("circle", { key: "me2", cx: m.x2, cy: m.y2, r: 3.5, fill: "#2456A6" }));
+      els.push(E("g", { key: "mel" }, [E("rect", { key: "r", x: (m.x1 + m.x2) / 2 - 38, y: (m.y1 + m.y2) / 2 - 30, width: 76, height: 22, rx: 4, fill: "#10161B" }), E("text", { key: "t", x: (m.x1 + m.x2) / 2, y: (m.y1 + m.y2) / 2 - 15, textAnchor: "middle", fill: "#FFFFFF", style: { font: "500 12px 'IBM Plex Mono',monospace" } }, mm + " mm")]));
+    }
+    if (!opts.static && s.lasso) {
+      const L = s.lasso;
+      els.push(E("rect", { key: "ls", x: Math.min(L.x1, L.x2), y: Math.min(L.y1, L.y2), width: Math.abs(L.x2 - L.x1), height: Math.abs(L.y2 - L.y1), fill: "#2456A6", fillOpacity: 0.06, stroke: "#2456A6", strokeWidth: 1.2, strokeDasharray: "6 4" }));
+    }
+    if (!opts.static && s.addBox) {
+      const A = s.addBox;
+      els.push(E("rect", { key: "adb", x: Math.min(A.x1, A.x2), y: Math.min(A.y1, A.y2), width: Math.abs(A.x2 - A.x1), height: Math.abs(A.y2 - A.y1), rx: 2, fill: "#F25C05", fillOpacity: 0.09, stroke: "#F25C05", strokeWidth: 1.4, strokeDasharray: "6 4" }));
+    }
+    return E("g", { key: "ov" }, els);
+  }
+
+  queueItems() {
+    const s = this.state;
+    const spw = s.chars
+      .filter((c) => this.needs(c))
+      .sort((a, b) => a.conf - b.conf)
+      .map((c) => ({
+        key: "s:" + c.id,
+        id: c.id,
+        vb: c.box[0] - 52 + " " + (c.box[1] - 38) + " " + (c.box[2] + 104) + " " + (c.box[3] + 76),
+        ref: "#sheet-" + c.sheet,
+        doc: "SPW-2214-A",
+        zone: c.zone + (c.sheet === 2 ? " · S2" : ""),
+        type: c.type,
+        val: c.raw && c.conf < 0.8 ? c.raw : this.disp(c),
+        mismatch: !!(c.raw && c.conf < 0.8),
+        conf: c.conf,
+        isPh: false,
+      }));
+    // Review queue = the loaded document's low-confidence characteristics.
+    return spw;
+  }
+  queueVerify(key: string) {
+    const [kind, id] = key.split(":");
+    if (kind === "s") {
+      this.mut(
+        (chars) => {
+          const c = chars.find((x) => x.id === id);
+          if (c) c.st = "verified";
+        },
+        { cleared: this.state.cleared + 1, qSel: Math.max(0, Math.min(this.state.qSel, this.queueItems().length - 2)) },
+      );
+      this.apiSend(`/api/characteristics/${id}`, "PATCH", { action: "setStatus", st: "verified" });
+    } else {
+      this.pushUndo();
+      const rgx = this.state.rgx.map((r) => (r.id === id ? Object.assign({}, r, { st: "verified" }) : r));
+      this.setState({ rgx, cleared: this.state.cleared + 1, saved: this.nowStamp(), qSel: Math.max(0, Math.min(this.state.qSel, this.queueItems().length - 2)) });
+      this.apiSend(`/api/review/${id}`, "PATCH", { action: "verify" });
+    }
+  }
+  queueFix(key: string) {
+    const it = this.queueItems().find((q) => q.key === key);
+    if (!it) return;
+    this.setState({ qEditKey: key, qVal: it.val });
+  }
+  queueCommit() {
+    const s = this.state;
+    if (!s.qEditKey) return;
+    const [kind, id] = s.qEditKey.split(":");
+    if (kind === "s") {
+      this.mut(
+        (chars) => {
+          const c = chars.find((x) => x.id === id);
+          if (c) {
+            c.disp = s.qVal;
+            delete c.raw;
+            c.st = "edited";
+          }
+        },
+        { qEditKey: null, cleared: s.cleared + 1 },
+      );
+      this.apiSend(`/api/characteristics/${id}`, "PATCH", { action: "edit", disp: s.qVal });
+    } else {
+      this.pushUndo();
+      const rgx = s.rgx.map((r) => (r.id === id ? Object.assign({}, r, { val: s.qVal, st: "edited" }) : r));
+      this.setState({ rgx, qEditKey: null, cleared: s.cleared + 1, saved: this.nowStamp() });
+      this.apiSend(`/api/review/${id}`, "PATCH", { action: "edit", val: s.qVal });
+    }
+    this.toast("CORRECTION SAVED — FEEDS MODEL TRAINING");
+  }
+
+  palItems() {
+    const go = (sc: string) => () => this.setState({ screen: sc });
+    const all = [
+      { t: "Go to Dashboard", k: "", run: go("dashboard") },
+      { t: "Go to Documents", k: "", run: go("documents") },
+      { t: "Go to Workspace", k: "", run: go("workspace") },
+      { t: "Go to Review Queue", k: "", run: go("review") },
+      { t: "Go to Exports", k: "⌘E", run: go("exports") },
+      { t: "Upload drawings", k: "", run: () => this.openUpload() },
+      { t: "Verify all characteristics", k: "", run: () => { this.setState({ screen: "workspace" }); this.verifyAll(); } },
+      { t: "Add balloon at cursor", k: "B", run: () => this.setState({ screen: "workspace", tool: "add" }) },
+      { t: "Renumber balloons — reading order", k: "R", run: () => this.renumber() },
+      { t: "Next needs-review item", k: "N", run: () => { this.setState({ screen: "workspace" }); this.nextNeeds(); } },
+      { t: "Toggle compact rows", k: "", run: () => this.setState({ compact: !this.compactV() }) },
+      { t: "Cycle canvas view mode", k: "", run: () => { const o = ["balloons", "boxes", "raw"]; this.setState({ view: o[(o.indexOf(this.state.view) + 1) % 3] }); } },
+      { t: "Toggle dark / light mode", k: "", run: () => this.setState({ themeOv: this.themeV() === "dark" ? "light" : "dark" }) },
+      { t: "Sign out", k: "", run: () => this.signOut() },
+    ];
+    const q = this.state.pq.trim().toLowerCase();
+    return q ? all.filter((a) => a.t.toLowerCase().indexOf(q) >= 0) : all;
+  }
+
+  openUpload() {
+    clearInterval(this.upT);
+    this.setState({ upOpen: true, upFiles: [], upStage: -1 });
+  }
+  closeUpload() {
+    clearInterval(this.upT);
+    this.setState({ upOpen: false });
+  }
+  setUpFiles(names: string[]) {
+    const files = names.map((n) => ({ name: n, path: /scan|\.tif/i.test(n) ? "scanned → OCR pipeline" : /\.pdf$/i.test(n) ? "digital PDF → exact extraction" : "image → OCR pipeline" }));
+    this.setState({ upFiles: files, upStage: 0 });
+  }
+  postUpload(body: any) {
+    this.track("upload_started");
+    const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+    const init: RequestInit = isForm ? { method: "POST", body } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    fetch("/api/uploads", init)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!d || !d.jobId) throw new Error("no job");
+        this.upJob = d.jobId;
+        this.upSample = !!d.sample;
+        this.upDoc = d.documentId;
+        this.pollJob();
+      })
+      .catch(() => this.toast("UPLOAD FAILED"));
+  }
+  pollJob() {
+    clearInterval(this.upT);
+    this.upT = setInterval(async () => {
+      const jid = this.upJob;
+      if (!jid) return;
+      try {
+        const j = await (await fetch(`/api/jobs/${jid}`)).json();
+        if (j.status === "failed") {
+          clearInterval(this.upT);
+          this.setState({ upStage: 3 });
+          this.toast("EXTRACTION FAILED — NO CALLOUTS READ");
+          return;
+        }
+        const done = j.status === "done";
+        this.setState({ upStage: done ? 4 : j.stage });
+        if (done) clearInterval(this.upT);
+      } catch {
+        /* transient — keep polling */
+      }
+    }, 600);
+  }
+  signOut() {
+    fetch("/api/auth/logout", { method: "POST" }).finally(() => {
+      window.location.href = "/login";
+    });
+  }
+  track(type: string, meta?: string) {
+    this.apiSend("/api/events", "POST", meta ? { type, meta } : { type });
+  }
+  fromUpload() {
+    const docId = this.upDoc;
+    this.closeUpload();
+    this.track("extraction_complete");
+    if (docId) {
+      this.openDocument(docId);
+    } else {
+      this.loadData();
+      this.setState({ screen: "documents" });
+    }
+  }
+
+  exportNow() {
+    const tpl = this.state.tpl;
+    const documentId = this.state.activeDoc?.id || this.liveDocId;
+    this.toast("GENERATING EXPORT…");
+    fetch("/api/exports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tpl, documentId }) })
+      .then((r) => r.json())
+      .then((rec) => {
+        if (!rec || !rec.file) throw new Error("no export");
+        this.setState({ hist: [rec].concat(this.state.hist) });
+        if (rec.url) {
+          try {
+            window.open(rec.url, "_blank");
+          } catch {
+            /* popup blocked — still in history */
+          }
+        }
+        this.track("export", rec.tpl);
+        this.toast("EXPORT READY · " + rec.file);
+      })
+      .catch(() => this.toast("EXPORT FAILED"));
+  }
+
+  todayLabel() {
+    const d = new Date();
+    const days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    const mons = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    return days[d.getDay()] + " · " + String(d.getDate()).padStart(2, "0") + " " + mons[d.getMonth()] + " " + d.getFullYear();
+  }
+
+  docsList() {
+    const q = this.state.docQuery.trim().toLowerCase();
+    const pill: Record<string, string[]> = {
+      review: ["var(--warn-wash)", "var(--warn-text)"],
+      proc: ["var(--blue-wash)", "var(--blue)"],
+      ok: ["var(--pass-wash)", "var(--pass)"],
+      fail: ["var(--fail-wash)", "var(--fail)"],
+      queue: ["var(--wash)", "var(--ink2)"],
+    };
+    // Offline fallback (before bootstrap resolves) = just the demo row. Once bootstrap
+    // returns, docsData drives the list (demo alone, or only the user's uploads).
+    const base: any[] = this.state.docsData ?? [
+      { no: "SPW-2214-A", t: "Bearing Housing Flange", v: "Shakti Precision Works", sh: "2", ch: "16", st: "review", stTxt: "NEEDS REVIEW · 7", rev: "A. Iyer", up: "2 min ago", live: true },
+    ];
+    const rows = base.filter((d: any) => !q || d.no.toLowerCase().indexOf(q) >= 0 || d.t.toLowerCase().indexOf(q) >= 0 || d.v.toLowerCase().indexOf(q) >= 0);
+    return rows.map((d: any) =>
+      Object.assign({}, d, {
+        pillBg: pill[d.st][0],
+        pillC: pill[d.st][1],
+        open: () => {
+          if (d.id) this.openDocument(d.id);
+          else this.setState({ screen: "workspace" });
+        },
+      }),
+    );
+  }
+
+  renderVals(): any {
+    const s = this.state;
+    const z = this.zoomV();
+    const active = s.screen;
+    const winW = s.winW;
+    const isNarrow = winW < 1024;
+    const isMobile = winW < 680;
+    const effMin = s.railMin || isNarrow;
+    const ad = s.activeDoc;
+    const docW = ad?.imageW || 1400;
+    const docH = ad?.imageH || 950;
+    const isSampleDoc = !ad || ad.isSample;
+    const A = "var(--blue-wash)";
+    const railBg: any = {};
+    const nav: any = {};
+    ["dashboard", "documents", "workspace", "review", "exports", "projects", "settings"].forEach((k) => {
+      railBg[k] = active === k ? A : "transparent";
+      nav[k] = () => this.setState({ screen: k });
+    });
+    const vDone = s.chars.filter((c) => c.st === "verified").length;
+    const needsN = s.chars.filter((c) => this.needs(c)).length;
+    const editedN = s.chars.filter((c) => c.st === "edited").length;
+    const avgConf = s.chars.length ? Math.round((s.chars.reduce((a, c) => a + c.conf, 0) / s.chars.length) * 1000) / 10 : 0;
+    const primaryNo = ad?.drgNo || (s.docsData || []).find((d: any) => d.id === this.liveDocId)?.no || "";
+    const stMap: Record<string, string[]> = { verified: ["✓", "var(--pass)", "verified"], edited: ["✎", "var(--blue)", "edited"], auto: ["●", "var(--ink4)", "auto"] };
+    const visible = this.visible();
+    const rows = visible.map((c) => {
+      const st = stMap[c.st];
+      const col = this.uiCol(c);
+      const sel = c.id === s.selId || s.multi.indexOf(c.id) >= 0;
+      return {
+        id: c.id,
+        h: this.rowH(),
+        nn: (c.n < 10 ? "0" : "") + c.n,
+        type: c.type,
+        val: c.raw && c.st === "auto" && c.conf < 0.8 ? c.raw + " ?" : this.disp(c),
+        valColor: c.raw && c.st === "auto" && c.conf < 0.8 ? "var(--fail)" : "var(--ink)",
+        unit: c.unit === "mm" ? "mm" : "",
+        s2: c.sheet === 2,
+        conf: c.conf.toFixed(2),
+        confColor: col,
+        confW: Math.round(c.conf * 100),
+        border: col,
+        bg: sel ? "var(--blue-wash)" : c.id === s.hovId ? "var(--wash)" : "var(--panel)",
+        stG: st[0],
+        stC: st[1],
+        stT: st[2],
+        isEdit: c.id === s.editId,
+        select: () => this.selectChar(c.id),
+        edit: () => this.startEdit(c.id),
+        verify: (e: React.MouseEvent) => {
+          e.stopPropagation();
+          this.verify(c.id);
+        },
+        over: () => this.setState({ hovId: c.id }),
+        out: () => this.setState({ hovId: null }),
+        remove: (e: React.MouseEvent) => {
+          e.stopPropagation();
+          this.removeChar(c.id);
+        },
+      };
+    });
+    const editC = s.chars.find((c) => c.id === s.editId);
+    const chipOn = (f: string) => s.filter === f;
+    const chipBg: any = {},
+      chipC: any = {};
+    ["all", "needs", "edited", "verified"].forEach((f) => {
+      chipBg[f] = chipOn(f) ? "var(--ink)" : "var(--wash)";
+      chipC[f] = chipOn(f) ? "var(--panel)" : "var(--ink2)";
+    });
+    const toolBg: any = {},
+      toolC: any = {};
+    ["select", "pan", "add", "lasso", "renum", "measure"].forEach((t) => {
+      const on = s.tool === t;
+      toolBg[t] = on ? "rgba(242,92,5,0.12)" : "transparent";
+      toolC[t] = on ? "#F25C05" : "var(--ink2)";
+    });
+    const tools: any = {
+      select: () => this.setState({ tool: "select" }),
+      pan: () => this.setState({ tool: "pan" }),
+      add: () => this.setState({ tool: "add" }),
+      lasso: () => this.setState({ tool: "lasso" }),
+      renum: () => this.renumber(),
+      measure: () => {
+        this.setState({ tool: "measure" });
+        this.toast("DRAG ACROSS THE DRAWING TO MEASURE");
+      },
+    };
+    const viewBg: any = {},
+      viewC: any = {};
+    ["balloons", "boxes", "raw"].forEach((vv) => {
+      const on = s.view === vv;
+      viewBg[vv] = on ? "var(--ink)" : "var(--panel)";
+      viewC[vv] = on ? "var(--panel)" : "var(--ink2)";
+    });
+    const setView: any = {
+      balloons: () => this.setState({ view: "balloons" }),
+      boxes: () => this.setState({ view: "boxes" }),
+      raw: () => this.setState({ view: "raw" }),
+    };
+    const qItems = this.queueItems();
+    const qRows = qItems.map((q, i) => {
+      const col = q.conf >= 0.8 ? "var(--warn)" : "var(--fail)";
+      const sel = i === s.qSel;
+      return Object.assign({}, q, {
+        conf: q.conf.toFixed(2),
+        confColor: col,
+        confW: Math.round(q.conf * 100),
+        bg: sel ? "var(--blue-wash)" : "var(--panel)",
+        ring: sel ? "0 0 0 2px var(--blue)" : "0 0 0 1px var(--alloy)",
+        valColor: q.mismatch ? "var(--fail)" : "var(--ink)",
+        isEdit: s.qEditKey === q.key,
+        notEdit: s.qEditKey !== q.key,
+        notPh: !q.isPh,
+        verify: () => this.queueVerify(q.key),
+        fix: () => this.queueFix(q.key),
+        sel: () => this.setState({ qSel: i }),
+      });
+    });
+    const pItems = this.palItems().map((p, i) => ({
+      t: p.t,
+      k: p.k,
+      bg: i === s.pIdx ? "var(--blue-wash)" : "transparent",
+      run: () => {
+        this.setState({ palOpen: false, pq: "" });
+        p.run();
+      },
+      over: () => this.setState({ pIdx: i }),
+    }));
+    const jobs = s.jobs.map((j) => {
+      const segs = ["LOCATE", "READ", "PARSE", "BALLOON"];
+      const o: any = { doc: j.doc, vendor: j.vendor, cur: segs[j.stage] + " " + j.pct + "%" };
+      ["s1", "s2", "s3", "s4"].forEach((k, i) => {
+        o[k] = i < j.stage ? "var(--ink)" : i === j.stage ? "var(--blue)" : "var(--track)";
+      });
+      return o;
+    });
+    const tplBg: any = {},
+      tplBd: any = {};
+    ["pdf", "xls", "fai", "custom"].forEach((t) => {
+      const on = s.tpl === t;
+      tplBg[t] = on ? "var(--blue-wash)" : "var(--panel)";
+      tplBd[t] = on ? "2px solid var(--blue)" : "1px solid var(--alloy)";
+    });
+    const setTpl: any = {
+      pdf: () => this.setState({ tpl: "pdf" }),
+      xls: () => this.setState({ tpl: "xls" }),
+      fai: () => this.setState({ tpl: "fai" }),
+      custom: () => this.setState({ tpl: "custom" }),
+    };
+    const numBg: any = {},
+      numDot: any = {};
+    ["raster", "view", "manual"].forEach((n) => {
+      const on = s.numScheme === n;
+      numBg[n] = on ? "var(--blue-wash)" : "var(--panel)";
+      numDot[n] = on ? "var(--blue)" : "var(--panel)";
+    });
+    const setNum: any = {
+      raster: () => { this.setState({ numScheme: "raster" }); this.apiSend("/api/settings", "PATCH", { numberingScheme: "raster" }); },
+      view: () => { this.setState({ numScheme: "view" }); this.apiSend("/api/settings", "PATCH", { numberingScheme: "view" }); },
+      manual: () => { this.setState({ numScheme: "manual" }); this.apiSend("/api/settings", "PATCH", { numberingScheme: "manual" }); },
+    };
+    const shape = this.shapeV();
+    const shapeBg: any = {},
+      shapeC: any = {};
+    [["circle"], ["hex"]].forEach(([k]) => {
+      const on = (k === "hex" ? "hexagon" : "circle") === shape;
+      shapeBg[k] = on ? "var(--ink)" : "var(--panel)";
+      shapeC[k] = on ? "var(--panel)" : "var(--ink2)";
+    });
+    const setShape: any = {
+      circle: () => { this.setState({ shapeOv: "circle" }); this.apiSend("/api/settings", "PATCH", { balloonShape: "circle" }); },
+      hex: () => { this.setState({ shapeOv: "hexagon" }); this.apiSend("/api/settings", "PATCH", { balloonShape: "hexagon" }); },
+    };
+    const sizeBg: any = {},
+      sizeC: any = {};
+    ["S", "M", "L"].forEach((k) => {
+      const on = s.balSize === k;
+      sizeBg[k] = on ? "var(--ink)" : "var(--panel)";
+      sizeC[k] = on ? "var(--panel)" : "var(--ink2)";
+    });
+    const setSize: any = {
+      S: () => { this.setState({ balSize: "S" }); this.apiSend("/api/settings", "PATCH", { balloonSize: "S" }); },
+      M: () => { this.setState({ balSize: "M" }); this.apiSend("/api/settings", "PATCH", { balloonSize: "M" }); },
+      L: () => { this.setState({ balSize: "L" }); this.apiSend("/api/settings", "PATCH", { balloonSize: "L" }); },
+    };
+    const E = React.createElement;
+    const sampleBalloon = E("svg", { width: 64, height: 64, viewBox: "0 0 64 64" }, [
+      shape === "hexagon"
+        ? E("polygon", { key: "p", points: this.hexPts(32, 32, this.balR() + 3), fill: "#FFFFFF", stroke: "#F25C05", strokeWidth: 2 })
+        : E("circle", { key: "c", cx: 32, cy: 32, r: this.balR() + 3, fill: "#FFFFFF", stroke: "#F25C05", strokeWidth: 2 }),
+      E("text", { key: "t", x: 32, y: 37, textAnchor: "middle", fill: "#10161B", style: { font: "600 15px 'IBM Plex Mono',monospace" } }, "12"),
+    ]);
+    const st = s.upStage;
+    const stC = (i: number) => (st > i ? "var(--ink)" : st === i ? "#F25C05" : "var(--ink4)");
+    return {
+      railW: effMin ? 54 : 200,
+      railLabelDisp: effMin ? "none" : "block",
+      collapseGlyph: effMin ? "»" : "«",
+      collapseRail: () => this.setState({ railMin: !s.railMin }),
+      winW,
+      isNarrow,
+      isMobile,
+      dashCols: isNarrow ? "1fr" : "1fr 1.35fr",
+      expCols: isNarrow ? "1fr" : "300px 1fr",
+      projCols: isMobile ? "1fr" : "1fr 1fr",
+      panelOpen: s.panelOpen,
+      togglePanel: () => this.setState({ panelOpen: !s.panelOpen }),
+      closePanel: () => this.setState({ panelOpen: false }),
+      nav,
+      railBg,
+      queueBadge: String(qItems.length),
+      openPalette: () => this.setState({ palOpen: true, pq: "", pIdx: 0 }, () => { const el = this.palRef.current; if (el) el.focus(); }),
+      isWorkspace: active === "workspace",
+      isDashboard: active === "dashboard",
+      isDocuments: active === "documents",
+      isReview: active === "review",
+      isExports: active === "exports",
+      isProjects: active === "projects",
+      isSettings: active === "settings",
+      saved: s.saved,
+      vDone,
+      vTotal: s.chars.length,
+      tools,
+      toolBg,
+      toolC,
+      doUndo: () => this.doUndo(),
+      wrapRef: this.wrapRef,
+      svgRef: this.svgRef,
+      listRef: this.listRef,
+      eRef: this.eRef,
+      palRef: this.palRef,
+      fileRef: this.fileRef,
+      cw: Math.round(docW * z) + 80 + "px",
+      ch: Math.round(docH * z) + 80 + "px",
+      zoomT: "scale(" + z + ")",
+      canvasCursor: s.tool === "pan" ? "grab" : s.tool === "select" ? "default" : "crosshair",
+      onSvgDown: (e: React.MouseEvent) => this.onSvgDown(e),
+      docW,
+      docH,
+      isSampleDoc,
+      hasDoc: !!ad,
+      canvasImageUrl: ad?.hasImage ? `/api/documents/${ad.id}/image` : null,
+      canRecheck: !!(ad && ad.hasImage),
+      rechecking: s.rechecking,
+      recheckMissed: () => this.recheck("missed"),
+      recheckFull: () => this.recheck("full"),
+      workDrg: ad?.drgNo || "SPW-2214-A",
+      workTitle: ad?.title || "Bearing Housing Flange",
+      workRev: ad?.revision || "REV C",
+      workSheets: ad?.sheets || 2,
+      sheet1Show: isSampleDoc && s.sheet === 1,
+      sheet2Show: isSampleDoc && s.sheet === 2,
+      overlay: this.buildOverlay({}),
+      rows,
+      cAll: String(s.chars.length),
+      cNeeds: String(needsN),
+      cEdited: String(editedN),
+      cVerified: String(vDone),
+      setFilter: {
+        all: () => this.setState({ filter: "all" }),
+        needs: () => this.setState({ filter: "needs" }),
+        edited: () => this.setState({ filter: "edited" }),
+        verified: () => this.setState({ filter: "verified" }),
+      },
+      chipBg,
+      chipC,
+      sortBg: s.sortConf ? "var(--ink)" : "var(--panel)",
+      sortC: s.sortConf ? "var(--panel)" : "var(--ink2)",
+      toggleSort: () => this.setState({ sortConf: !s.sortConf }),
+      compactBg: this.compactV() ? "var(--ink)" : "var(--panel)",
+      compactC: this.compactV() ? "var(--panel)" : "var(--ink2)",
+      toggleCompact: () => this.setState({ compact: !this.compactV() }),
+      eNom: s.eNom,
+      eTp: s.eTp,
+      eTm: s.eTm,
+      onENom: (e: any) => this.setState({ eNom: e.target.value }),
+      onETp: (e: any) => this.setState({ eTp: e.target.value }),
+      onETm: (e: any) => this.setState({ eTm: e.target.value }),
+      onEditKey: (e: any) => {
+        if (e.key === "Enter") this.commitEdit();
+        else if (e.key === "Escape") this.setState({ editId: null });
+      },
+      commitEdit: () => this.commitEdit(),
+      cancelEdit: () => this.setState({ editId: null }),
+      editShowTols: !!(editC && editC.disp == null),
+      needsLabel: needsN > 0 ? needsN + " NEED REVIEW" : "NOTHING NEEDS REVIEW",
+      needsLabelC: needsN > 0 ? "var(--warn-text)" : "var(--pass)",
+      vPct: Math.round((vDone / s.chars.length) * 100),
+      notAllDone: vDone < s.chars.length,
+      allDone: vDone >= s.chars.length,
+      verifyAll: () => this.verifyAll(),
+      verifyLabel: needsN > 0 ? "Verify all — " + needsN + " need review" : "Verify all ⏎",
+      vaBg: needsN > 0 ? "var(--panel)" : "#F25C05",
+      vaC: needsN > 0 ? "var(--warn-text)" : "#FFFFFF",
+      vaBorder: needsN > 0 ? "1.5px solid var(--warn)" : "none",
+      prevSheet: () => this.setState({ sheet: Math.max(1, s.sheet - 1) }),
+      nextSheet: () => this.setState({ sheet: Math.min(2, s.sheet + 1) }),
+      sheetLabel: "SHEET " + s.sheet + "/2",
+      setView,
+      viewBg,
+      viewC,
+      zoomOut: () => this.zoomStep(-1),
+      zoomIn: () => this.zoomStep(1),
+      zoomFitBtn: () => this.zoomFit(),
+      zoomPct: Math.round(z * 100) + "%",
+      palOpen: s.palOpen,
+      closePalette: () => this.setState({ palOpen: false }),
+      stopClick: (e: React.MouseEvent) => e.stopPropagation(),
+      pq: s.pq,
+      onPq: (e: any) => this.setState({ pq: e.target.value, pIdx: 0 }),
+      pItems,
+      upOpen: s.upOpen,
+      closeUpload: () => this.closeUpload(),
+      openUpload: () => this.openUpload(),
+      upEmpty: s.upFiles.length === 0,
+      upHasFiles: s.upFiles.length > 0,
+      upFiles: s.upFiles,
+      onDrop: (e: any) => {
+        e.preventDefault();
+        const files: File[] = [...(e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files : [])];
+        if (!files.length) {
+          this.setUpFiles(["SPW-2214-A.pdf"]);
+          this.postUpload({ sample: true });
+          return;
+        }
+        const fd = new FormData();
+        files.forEach((f) => fd.append("files", f));
+        this.setUpFiles(files.map((f) => f.name));
+        this.postUpload(fd);
+      },
+      onDragOver: (e: any) => e.preventDefault(),
+      pickFiles: () => {
+        const el = this.fileRef.current;
+        if (el) el.click();
+      },
+      onFilePick: (e: any) => {
+        const files: File[] = [...(e.target.files || [])];
+        if (!files.length) return;
+        const fd = new FormData();
+        files.forEach((f) => fd.append("files", f));
+        this.setUpFiles(files.map((f) => f.name));
+        this.postUpload(fd);
+      },
+      useSample: () => {
+        this.setUpFiles(["SPW-2214-A.pdf"]);
+        this.postUpload({ sample: true });
+      },
+      upProj: "—",
+      upSheets: st >= 2 ? "2" : "—",
+      upSt: { a: stC(0), b: stC(1), c: stC(2), d: stC(3) },
+      upBarW: Math.min(100, Math.round(((st + 1) / 4.6) * 100)),
+      upStatus: st >= 4 ? "DONE — EXTRACTION COMPLETE" : st >= 0 ? "PROCESSING — " + ["LOCATE", "READ", "PARSE", "BALLOON"][Math.min(st, 3)] + "…" : "",
+      upDone: st >= 4,
+      fromUpload: () => this.fromUpload(),
+      confirmOpen: s.confirmOpen,
+      confirmNeeds: String(needsN),
+      closeConfirm: () => this.setState({ confirmOpen: false }),
+      overrideVerify: () => this.overrideVerify(),
+      toastShow: !!s.toast,
+      toastMsg: s.toast || "",
+      jobs,
+      today: this.todayLabel(),
+      hasUploads: s.hasUploads,
+      queueCount: String(qItems.length),
+      queueMeta: primaryNo,
+      accuracy: { docNo: primaryNo, total: s.chars.length, verified: vDone, edited: editedN, avgConf, hasData: s.chars.length > 0 },
+      recents: (s.docsData || [])
+        .filter((d: any) => d.st === "ok")
+        .slice(0, 4)
+        .map((d: any) => ({ doc: d.no, meta: d.ch + " CHARS · " + d.sh + (Number(d.sh) === 1 ? " SHEET" : " SHEETS"), by: (d.rev || "—") + " · " + (d.up || "") })),
+      docQuery: s.docQuery,
+      onDocQuery: (e: any) => this.setState({ docQuery: e.target.value }),
+      docs: this.docsList(),
+      docCount: String(this.docsList().length),
+      qRows,
+      qTotal: String(qItems.length),
+      qCleared: String(s.cleared),
+      qEmpty: qItems.length === 0,
+      qNotEmpty: qItems.length > 0,
+      qVal: s.qVal,
+      onQVal: (e: any) => this.setState({ qVal: e.target.value }),
+      onQKey: (e: any) => {
+        if (e.key === "Enter") this.queueCommit();
+        else if (e.key === "Escape") this.setState({ qEditKey: null });
+      },
+      qCommit: () => this.queueCommit(),
+      qCancel: () => this.setState({ qEditKey: null }),
+      tplBg,
+      tplBd,
+      setTpl,
+      exportNow: () => this.exportNow(),
+      prevPdf: s.tpl === "pdf",
+      prevXls: s.tpl === "xls",
+      prevFai: s.tpl === "fai",
+      prevCustom: s.tpl === "custom",
+      exportOverlay: this.buildOverlay({ static: true, sheet: 1, r: 12 }),
+      hist: s.hist,
+      exportStamp: "VERIFIED BY " + (s.sessionUser?.name || "A. Iyer").toUpperCase() + " · " + vDone + "/" + s.chars.length + " · " + (ad?.drgNo || primaryNo || "—") + (ad?.revision ? " " + ad.revision : ""),
+      numBg,
+      numDot,
+      setNum,
+      shapeBg,
+      shapeC,
+      setShape,
+      sizeBg,
+      sizeC,
+      setSize,
+      sampleBalloon,
+      openRfq: () => this.toast("OPENS IN VERNIER RFQ MODULE ↗"),
+      team: this.state.teamData || FALLBACK_TEAM,
+      onboarded: this.state.onboarded,
+      dismissOnboard: () => {
+        try {
+          localStorage.setItem("vernier_onboarded", "1");
+        } catch {
+          /* ignore */
+        }
+        this.setState({ onboarded: true });
+      },
+      userName: this.state.sessionUser?.name || "Ananya Iyer",
+      userInitials: this.state.sessionUser?.initials || "AI",
+      userRole: this.state.sessionUser ? ROLE_LABEL[this.state.sessionUser.role] || this.state.sessionUser.role : "QC Engineer",
+      signOut: () => this.signOut(),
+      theme: this.themeV(),
+      themeGlyph: this.themeV() === "dark" ? "☀" : "☾",
+      toggleTheme: () => { const t = this.themeV() === "dark" ? "light" : "dark"; this.setState({ themeOv: t }); this.apiSend("/api/settings", "PATCH", { theme: t }); },
+      themeBg: { light: this.themeV() === "light" ? "var(--ink)" : "var(--panel)", dark: this.themeV() === "dark" ? "var(--ink)" : "var(--panel)" },
+      themeC: { light: this.themeV() === "light" ? "var(--panel)" : "var(--ink2)", dark: this.themeV() === "dark" ? "var(--panel)" : "var(--ink2)" },
+      setTheme: {
+        light: () => { this.setState({ themeOv: "light" }); this.apiSend("/api/settings", "PATCH", { theme: "light" }); },
+        dark: () => { this.setState({ themeOv: "dark" }); this.apiSend("/api/settings", "PATCH", { theme: "dark" }); },
+      },
+      copyApi: () => this.toast("API KEY COPIED"),
+    };
+  }
+
+  render() {
+    const v = this.renderVals();
+    return (
+      <div data-theme={v.theme} style={sx("display:flex;height:100vh;width:100vw;overflow:hidden;background:var(--surface)")}>
+        <HiddenDefs />
+        {renderRail(v)}
+        {v.isWorkspace && renderWorkspace(v)}
+        {v.isDashboard && renderDashboard(v)}
+        {v.isDocuments && renderDocuments(v)}
+        {v.isReview && renderReview(v)}
+        {v.isExports && renderExports(v)}
+        {v.isProjects && renderProjects(v)}
+        {v.isSettings && renderSettings(v)}
+        {renderModals(v)}
+      </div>
+    );
+  }
+}

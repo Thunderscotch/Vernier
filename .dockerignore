@@ -1,0 +1,10 @@
+node_modules
+.next
+.git
+uploads
+exports
+*.db
+*.db-journal
+.env
+.env.local
+npm-debug.log*
