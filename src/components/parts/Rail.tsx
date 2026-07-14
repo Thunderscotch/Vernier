@@ -18,11 +18,6 @@ const navItems: { key: string; label: string; icon: string; svgW?: number; extra
     extra: "stroke-linejoin:round",
   },
   {
-    key: "workspace",
-    label: "Workspace",
-    icon: '<circle cx="7" cy="7" r="4.2"></circle><path d="M10 10 L14.5 14.5" stroke-linecap="round"></path><path d="M7 5.2 v3.6 M5.2 7 h3.6" stroke-linecap="round"></path>',
-  },
-  {
     key: "review",
     label: "Review Queue",
     icon: '<circle cx="9" cy="9" r="6.5"></circle><path d="M6.3,9.2 l1.9,1.9 l3.5,-4.2"></path>',

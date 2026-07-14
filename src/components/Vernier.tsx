@@ -1013,17 +1013,24 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
 
   palItems() {
     const go = (sc: string) => () => this.setState({ screen: sc });
+    // Workspace is opened only via a document; its palette commands are shown
+    // only when a drawing is open, so they never strand the user on the empty state.
+    const hasDoc = !!this.state.activeDoc;
     const all = [
       { t: "Go to Dashboard", k: "", run: go("dashboard") },
       { t: "Go to Documents", k: "", run: go("documents") },
-      { t: "Go to Workspace", k: "", run: go("workspace") },
+      ...(hasDoc ? [{ t: "Resume current drawing", k: "", run: go("workspace") }] : []),
       { t: "Go to Review Queue", k: "", run: go("review") },
       { t: "Go to Exports", k: "⌘E", run: go("exports") },
       { t: "Upload drawings", k: "", run: () => this.openUpload() },
-      { t: "Verify all characteristics", k: "", run: () => { this.setState({ screen: "workspace" }); this.verifyAll(); } },
-      { t: "Add balloon at cursor", k: "B", run: () => this.setState({ screen: "workspace", tool: "add" }) },
-      { t: "Renumber balloons — reading order", k: "R", run: () => this.renumber() },
-      { t: "Next needs-review item", k: "N", run: () => { this.setState({ screen: "workspace" }); this.nextNeeds(); } },
+      ...(hasDoc
+        ? [
+            { t: "Verify all characteristics", k: "", run: () => { this.setState({ screen: "workspace" }); this.verifyAll(); } },
+            { t: "Add balloon at cursor", k: "B", run: () => this.setState({ screen: "workspace", tool: "add" }) },
+            { t: "Renumber balloons — reading order", k: "R", run: () => this.renumber() },
+            { t: "Next needs-review item", k: "N", run: () => { this.setState({ screen: "workspace" }); this.nextNeeds(); } },
+          ]
+        : []),
       { t: "Toggle compact rows", k: "", run: () => this.setState({ compact: !this.compactV() }) },
       { t: "Cycle canvas view mode", k: "", run: () => { const o = ["balloons", "boxes", "raw"]; this.setState({ view: o[(o.indexOf(this.state.view) + 1) % 3] }); } },
       { t: "Toggle dark / light mode", k: "", run: () => this.setState({ themeOv: this.themeV() === "dark" ? "light" : "dark" }) },
@@ -1176,6 +1183,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       railBg[k] = active === k ? A : "transparent";
       nav[k] = () => this.setState({ screen: k });
     });
+    // Workspace is no longer a rail destination (opened only via a document);
+    // it's a Documents detail surface, so light Documents while it's active.
+    if (active === "workspace") railBg.documents = A;
     const vDone = s.chars.filter((c) => c.st === "verified").length;
     const needsN = s.chars.filter((c) => this.needs(c)).length;
     const editedN = s.chars.filter((c) => c.st === "edited").length;
@@ -1405,6 +1415,10 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       recheckMissed: () => this.recheck("missed"),
       recheckFull: () => this.recheck("full"),
       workDrg: ad?.drgNo || "SPW-2214-A",
+      // State-preserving return to the open drawing (rail no longer has Workspace).
+      // Explicit binding — gating on workDrg would show a bogus back button (it
+      // falls back to the demo drg when no doc is open).
+      backToDoc: ad ? { drgNo: ad.drgNo, run: () => this.setState({ screen: "workspace" }) } : null,
       workTitle: ad?.title || "Bearing Housing Flange",
       workRev: ad?.revision || "REV C",
       workSheets: ad?.sheets || 2,

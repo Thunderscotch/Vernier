@@ -236,6 +236,9 @@ export function renderExports(v: any) {
     <div className="vn-screen" style={sx("flex:1;min-width:0;overflow-y:auto")}>
       <div style={sx("max-width:1080px;margin:0 auto;padding:32px 36px 64px 36px")}>
         <div style={sx("display:flex;align-items:baseline;gap:14px;flex-wrap:wrap")}>
+          {v.backToDoc && (
+            <E as="button" onClick={v.backToDoc.run} title={"Back to " + v.backToDoc.drgNo} s="align-self:center;border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:600 11px 'IBM Plex Mono',monospace;padding:6px 11px;border-radius:6px;cursor:pointer" h="border:1px solid var(--alloy2);color:var(--ink)" f="outline:2px solid var(--blue);outline-offset:1px">← {v.backToDoc.drgNo}</E>
+          )}
           <div style={sx(H1)}>EXPORTS</div>
           <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{v.workDrg} · {String(v.workTitle).toUpperCase()}</div>
         </div>
