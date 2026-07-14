@@ -123,7 +123,7 @@ export function renderDocuments(v: any) {
         <div style={sx("display:flex;gap:8px;margin-top:20px;align-items:center")}>
           <E as="input" value={v.docQuery} onChange={v.onDocQuery} placeholder="Search drawing no, title, vendor…" s="width:250px;box-sizing:border-box;padding:7px 11px;border:1px solid var(--alloy);border-radius:6px;font:500 12px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--panel);outline:none" f="outline:2px solid var(--blue);outline-offset:0" />
           {["Status ▾", "Project ▾", "Vendor ▾", "Reviewer ▾"].map((l) => (
-            <E as="button" key={l} s={filterBtn} h="border-color:var(--alloy2)">{l}</E>
+            <E as="button" key={l} s={filterBtn} h="border:1px solid var(--alloy2)">{l}</E>
           ))}
         </div>
 
@@ -449,7 +449,7 @@ export function renderSettings(v: any) {
         <div style={sx(SECTION + ";margin-top:28px")}>API</div>
         <div style={sx("margin-top:10px;" + CARD + ";padding:12px 16px;display:flex;align-items:center;gap:12px")}>
           <span style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink)")}>vrn_live_••••••••••••7d2c</span>
-          <E as="button" onClick={v.copyApi} s="margin-left:auto;border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:600 11px 'Instrument Sans',sans-serif;padding:5px 11px;border-radius:5px;cursor:pointer" h="border-color:var(--alloy2);color:var(--ink)">Copy</E>
+          <E as="button" onClick={v.copyApi} s="margin-left:auto;border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:600 11px 'Instrument Sans',sans-serif;padding:5px 11px;border-radius:5px;cursor:pointer" h="border:1px solid var(--alloy2);color:var(--ink)">Copy</E>
           <E as="button" s="border:none;background:transparent;color:var(--ink2);font:600 11px 'Instrument Sans',sans-serif;padding:5px 6px;cursor:pointer" h="color:var(--ink)">Regenerate</E>
         </div>
       </div>

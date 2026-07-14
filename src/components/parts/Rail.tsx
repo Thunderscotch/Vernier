@@ -56,7 +56,7 @@ export function renderRail(v: any) {
         as="button"
         onClick={v.openPalette}
         s="display:flex;align-items:center;gap:8px;padding:7px 8px;background:var(--surface);border:1px solid var(--alloy);border-radius:6px;cursor:pointer;color:var(--ink2);font:500 12px 'Instrument Sans',sans-serif;margin-bottom:10px"
-        h="border-color:var(--alloy2)"
+        h="border:1px solid var(--alloy2)"
         f="outline:2px solid var(--blue);outline-offset:1px"
       >
         <Svg width={15} height={15} viewBox="0 0 18 18" fill="none" stroke="#5A6672" strokeWidth={1.5} strokeLinecap="round" style={{ flex: "0 0 auto" }} html='<circle cx="8" cy="8" r="5.2"></circle><path d="M12 12 L15.5 15.5"></path>' />

@@ -27,6 +27,39 @@ export function sx(css?: string): React.CSSProperties {
   return out as React.CSSProperties;
 }
 
+/**
+ * Dev-only guard against the React warning "Removing a style property during
+ * rerender (X) when a conflicting property is set (Y)". It fires when a base
+ * style (`s`) and a hover/focus style (`h`/`f`) mix a CSS shorthand with one of
+ * its longhands for the same property family: on state change React removes the
+ * longhand while the shorthand persists (or vice versa). Fix by using the full
+ * shorthand in the hover/focus value. Note: `outline-offset` is NOT part of the
+ * `outline` shorthand, so `outline` + `outline-offset` never conflicts.
+ */
+const SHORTHAND_LONGHANDS: Record<string, string[]> = {
+  border: ["borderColor", "borderWidth", "borderStyle", "borderTop", "borderRight", "borderBottom", "borderLeft"],
+  background: ["backgroundColor", "backgroundImage", "backgroundPosition", "backgroundSize", "backgroundRepeat"],
+  font: ["fontSize", "fontWeight", "fontFamily", "fontStyle", "lineHeight"],
+  margin: ["marginTop", "marginRight", "marginBottom", "marginLeft"],
+  padding: ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"],
+  outline: ["outlineColor", "outlineWidth", "outlineStyle"],
+  flex: ["flexGrow", "flexShrink", "flexBasis"],
+};
+
+function styleMixConflicts(base?: string, overlay?: string): string[] {
+  if (!base || !overlay) return [];
+  const b = new Set(Object.keys(sx(base)));
+  const o = new Set(Object.keys(sx(overlay)));
+  const hits: string[] = [];
+  for (const short in SHORTHAND_LONGHANDS) {
+    for (const long of SHORTHAND_LONGHANDS[short]) {
+      if (b.has(short) && o.has(long)) hits.push(`${short} (base) + ${long} (hover/focus)`);
+      if (o.has(short) && b.has(long)) hits.push(`${long} (base) + ${short} (hover/focus)`);
+    }
+  }
+  return hits;
+}
+
 type EProps = {
   as?: any;
   /** base style string (design's inline `style="..."`) */
@@ -51,6 +84,17 @@ export const E = React.forwardRef<any, EProps>(function E(
   const [hover, setHover] = React.useState(false);
   const [focus, setFocus] = React.useState(false);
   const Tag: any = as;
+
+  if (process.env.NODE_ENV !== "production") {
+    const conflicts = [...styleMixConflicts(s, h), ...styleMixConflicts(s, f)];
+    if (conflicts.length) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[E] shorthand/longhand style mix will trigger a React rerender warning: ${conflicts.join(", ")}. ` +
+          `Use the full shorthand in the hover/focus value instead.`,
+      );
+    }
+  }
 
   const merged: React.CSSProperties = {
     ...sx(s),
