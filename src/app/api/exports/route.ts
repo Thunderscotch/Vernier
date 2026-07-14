@@ -22,7 +22,7 @@ export async function GET() {
 }
 
 // Generate a REAL file (xlsx/pdf) from the DB, store it, record + return a download url.
-const ExportBody = z.object({ tpl: z.enum(["pdf", "xls", "fai", "custom"]).default("pdf"), by: z.string().max(80).optional(), documentId: z.string().max(60).optional() });
+const ExportBody = z.object({ tpl: z.enum(["pdf", "xls", "fai", "custom"]).default("pdf"), by: z.string().max(80).optional(), documentId: z.string().max(60).optional(), balloons: z.boolean().default(true) });
 
 export async function POST(req: NextRequest) {
   const parsed = ExportBody.safeParse(await req.json().catch(() => ({})));
@@ -52,9 +52,14 @@ export async function POST(req: NextRequest) {
     fileName = `${doc.drgNo}_inspection.pdf`;
     label = "Custom sheet";
   } else {
-    buf = doc.imagePath ? await buildBalloonedDrawingPdf(doc, chars) : await buildInspectionPdf(doc, chars, "Ballooned PDF");
-    fileName = `${doc.drgNo}_ballooned.pdf`;
-    label = "Ballooned PDF";
+    // Only an image-backed drawing PDF can honor "without balloons". A doc
+    // with no image always falls back to the inspection table, so derive the
+    // filename/label from the branch actually taken — never from the flag
+    // alone (a stale balloons:false must not mislabel a table export).
+    const drawingNoBalloons = !!doc.imagePath && body.balloons === false;
+    buf = doc.imagePath ? await buildBalloonedDrawingPdf(doc, chars, { balloons: body.balloons }) : await buildInspectionPdf(doc, chars, "Ballooned PDF");
+    fileName = drawingNoBalloons ? `${doc.drgNo}_drawing.pdf` : `${doc.drgNo}_ballooned.pdf`;
+    label = drawingNoBalloons ? "Drawing PDF" : "Ballooned PDF";
   }
 
   const path = await saveExport(fileName, buf);

@@ -245,7 +245,13 @@ export function renderExports(v: any) {
 
         <div style={{ ...sx("display:grid;gap:16px;margin-top:22px;align-items:start"), gridTemplateColumns: v.expCols }}>
           <div style={sx("display:flex;flex-direction:column;gap:8px")}>
-            {tplBtn("pdf", "Ballooned PDF", ".PDF", "DRAWING + BALLOONS, EXACTLY AS RENDERED")}
+            {tplBtn("pdf", "Drawing PDF", ".PDF", "DRAWING AS RENDERED · BALLOONS OPTIONAL")}
+            {v.expShowBalloonToggle && (
+              <div style={sx("display:flex;border:1px solid var(--alloy);border-radius:5px;overflow:hidden")} role="group" aria-label="Balloon overlay">
+                <E as="button" onClick={v.setBalloons.on} aria-pressed={v.expBalloonsOn} title="Export with balloon overlay" s="flex:1;padding:6px 10px;border:none;cursor:pointer;font:600 10px 'IBM Plex Mono',monospace;white-space:nowrap" f="outline:2px solid var(--blue);outline-offset:-2px" style={{ background: v.balBg.with, color: v.balC.with }}>WITH BALLOONS</E>
+                <E as="button" onClick={v.setBalloons.off} aria-pressed={!v.expBalloonsOn} title="Export the clean drawing, no balloons" s="flex:1;padding:6px 10px;border:none;border-left:1px solid var(--alloy);cursor:pointer;font:600 10px 'IBM Plex Mono',monospace;white-space:nowrap" f="outline:2px solid var(--blue);outline-offset:-2px" style={{ background: v.balBg.without, color: v.balC.without }}>WITHOUT</E>
+              </div>
+            )}
             {tplBtn("xls", "Excel characteristics table", ".XLSX", "# · NOMINAL · ±TOL · UNIT · METHOD")}
             {tplBtn("fai", "FAI Form 3 style", ".XLSX", "AS9102-STYLE CHARACTERISTIC ACCOUNTABILITY")}
             {tplBtn("custom", "Custom inspection sheet", ".PDF", "YOUR COMPANY TEMPLATE · MAP IN SETTINGS")}

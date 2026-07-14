@@ -86,6 +86,7 @@ type S = {
   lasso: Drag;
   addBox: Drag;
   tpl: string;
+  expBalloons: boolean;
   hist: any[];
   jobs: { doc: string; vendor: string; stage: number; pct: number }[];
   numScheme: string;
@@ -181,6 +182,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     lasso: null,
     addBox: null,
     tpl: "pdf",
+    expBalloons: true,
     hist: [],
     jobs: [],
     numScheme: "raster",
@@ -223,6 +225,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
             editId: null,
             zoom: null,
             panelOpen: false,
+            expBalloons: true,
           },
           () => setTimeout(() => this.zoomFit(), 60),
         );
@@ -1111,8 +1114,13 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   exportNow() {
     const tpl = this.state.tpl;
     const documentId = this.state.activeDoc?.id || this.liveDocId;
+    // Effective balloon flag: the WITH/WITHOUT choice only applies to an
+    // image-backed drawing PDF. Otherwise force true so a stale WITHOUT
+    // selection can't ride along and mislabel a non-image export.
+    const applicable = tpl === "pdf" && !!this.state.activeDoc?.hasImage;
+    const balloons = applicable ? this.state.expBalloons : true;
     this.toast("GENERATING EXPORT…");
-    fetch("/api/exports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tpl, documentId }) })
+    fetch("/api/exports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tpl, documentId, balloons }) })
       .then((r) => r.json())
       .then((rec) => {
         if (!rec || !rec.file) throw new Error("no export");
@@ -1316,6 +1324,19 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       xls: () => this.setState({ tpl: "xls" }),
       fai: () => this.setState({ tpl: "fai" }),
       custom: () => this.setState({ tpl: "custom" }),
+    };
+    // WITH BALLOONS / WITHOUT export choice — only meaningful for an
+    // image-backed drawing PDF (sample/demo docs export a characteristic
+    // table where balloons don't apply). effBalloons keeps a stale WITHOUT
+    // selection from leaking onto a doc where the toggle isn't shown.
+    const expHasImage = !!(ad && ad.hasImage);
+    const expToggleOn = s.tpl === "pdf" && expHasImage;
+    const effBalloons = expToggleOn ? s.expBalloons : true;
+    const balBg: any = { with: s.expBalloons ? "var(--ink)" : "var(--panel)", without: !s.expBalloons ? "var(--ink)" : "var(--panel)" };
+    const balC: any = { with: s.expBalloons ? "var(--panel)" : "var(--ink2)", without: !s.expBalloons ? "var(--panel)" : "var(--ink2)" };
+    const setBalloons = {
+      on: () => this.setState({ expBalloons: true }),
+      off: () => this.setState({ expBalloons: false }),
     };
     const numBg: any = {},
       numDot: any = {};
@@ -1567,7 +1588,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       prevXls: s.tpl === "xls",
       prevFai: s.tpl === "fai",
       prevCustom: s.tpl === "custom",
-      exportOverlay: this.buildOverlay({ static: true, sheet: 1, r: 12 }),
+      exportOverlay: effBalloons ? this.buildOverlay({ static: true, sheet: 1, r: 12 }) : null,
+      expShowBalloonToggle: expToggleOn,
+      expBalloonsOn: s.expBalloons,
+      balBg,
+      balC,
+      setBalloons,
       hist: s.hist,
       exportStamp: "VERIFIED BY " + (s.sessionUser?.name || "A. Iyer").toUpperCase() + " · " + vDone + "/" + s.chars.length + " · " + (ad?.drgNo || primaryNo || "—") + (ad?.revision ? " " + ad.revision : ""),
       numBg,

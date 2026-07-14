@@ -3,9 +3,11 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { nominal } from "@/lib/characteristic";
 import { readFileBuf } from "@/lib/storage";
 
-// Ballooned drawing PDF for uploaded docs: the drawing image with the balloons
-// + leader lines burned in, exactly as reviewed on the canvas.
-export async function buildBalloonedDrawingPdf(doc: any, chars: any[]): Promise<Buffer> {
+// Drawing PDF for uploaded docs: the drawing image, with the balloons +
+// leader lines burned in exactly as reviewed on the canvas when
+// opts.balloons is true (default), or the clean drawing when false.
+export async function buildBalloonedDrawingPdf(doc: any, chars: any[], opts: { balloons?: boolean } = {}): Promise<Buffer> {
+  const withBalloons = opts.balloons !== false;
   const pdf = await PDFDocument.create();
   const bytes = await readFileBuf(doc.imagePath);
   const png = await pdf.embedPng(new Uint8Array(bytes));
@@ -15,9 +17,11 @@ export async function buildBalloonedDrawingPdf(doc: any, chars: any[]): Promise<
   const pw = iw * scale;
   const ph = ih * scale;
   const page = pdf.addPage([pw, ph]);
-  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
   page.drawImage(png, { x: 0, y: 0, width: pw, height: ph });
 
+  if (!withBalloons) return Buffer.from(await pdf.save());
+
+  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
   const orange = rgb(0.949, 0.361, 0.02);
   const ink = rgb(0.06, 0.09, 0.11);
   for (const c of chars) {
