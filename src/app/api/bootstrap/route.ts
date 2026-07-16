@@ -10,13 +10,18 @@ export const dynamic = "force-dynamic";
 // `live:true` doc. Once ANY real upload exists, the demo is hidden from the dashboard
 // and documents list (view-filter, not deleted — it returns if all uploads go away).
 export async function GET() {
-  const uploadCount = await prisma.document.count({ where: { live: false } });
+  // "queued" = uploaded and analyzed, but the user never picked an extraction
+  // method. Such a shell has no image and no characteristics, so it must not
+  // count as a real upload: otherwise one abandoned drop hides the sample
+  // drawing and becomes the primary doc, emptying the dashboard on first run.
+  const real = { live: false, status: { not: "queue" } } as const;
+  const uploadCount = await prisma.document.count({ where: real });
   const hasUploads = uploadCount > 0;
 
   // The primary doc drives the initial workspace + dashboard stats: the newest real
   // upload if the user has uploaded, otherwise the demo.
   const primaryDoc = hasUploads
-    ? await prisma.document.findFirst({ where: { live: false }, orderBy: { createdAt: "desc" } })
+    ? await prisma.document.findFirst({ where: real, orderBy: { createdAt: "desc" } })
     : await prisma.document.findFirst({ where: { live: true } });
 
   const [chars, docs, jobs, hist, team, settingsRows] = await Promise.all([
@@ -24,7 +29,9 @@ export async function GET() {
       ? prisma.characteristic.findMany({ where: { documentId: primaryDoc.id }, orderBy: { n: "asc" } })
       : Promise.resolve([]),
     prisma.document.findMany({
-      where: hasUploads ? { live: false } : { live: true },
+      // Queued shells stay listed even before any real upload exists, or an
+      // abandoned drop would be invisible and unresumable.
+      where: hasUploads ? { live: false } : { OR: [{ live: true }, { status: "queue" }] },
       include: { _count: { select: { chars: true } } },
       orderBy: { createdAt: "asc" },
     }),

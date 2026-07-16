@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { saveUpload } from "@/lib/storage";
 import { runPipeline } from "@/lib/ocr/pipeline";
+import { analyzePdf, isUnsure, type PageInfo } from "@/lib/ocr/vector";
+import { pageThumb } from "@/lib/ocr/raster";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,7 +30,8 @@ export async function POST(req: NextRequest) {
   }
 
   const form = await req.formData();
-  const file = form.getAll("files").find((f): f is File => f instanceof File);
+  const files = form.getAll("files").filter((f): f is File => f instanceof File);
+  const file = files[0];
   if (!file) return NextResponse.json({ error: "no file" }, { status: 400 });
 
   const buf = Buffer.from(await file.arrayBuffer());
@@ -39,11 +42,60 @@ export async function POST(req: NextRequest) {
   let i = 1;
   while (await prisma.document.findUnique({ where: { drgNo } })) drgNo = `${base}-${i++}`;
 
-  const doc = await prisma.document.create({
-    data: { drgNo, title: file.name, vendor: "—", sheets: 1, status: "proc", statusText: "PROCESSING", updatedLabel: "now", live: false },
-  });
-  const job = await prisma.job.create({ data: { documentId: doc.id, doc: drgNo, vendor: "—", stage: 0, pct: 0, status: "running" } });
-  runPipeline(job.id, doc.id, { filePath, mime: file.type }).catch(() => {});
+  // ANALYZE ONLY — no extraction yet. Classify each page and preview it, then
+  // let the user confirm the method (POST /api/documents/[id]/extract).
+  // Deliberately cheap: text-item counts need no rasterization, and thumbs
+  // render at 0.22 scale, so this returns fast enough to be a request.
+  const isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name);
+  let pages: PageInfo[] = [];
+  if (isPdf) {
+    try {
+      pages = await analyzePdf(filePath);
+    } catch (e) {
+      // Encrypted / corrupt PDFs are a realistic vendor input and unpdf throws.
+      return NextResponse.json({ error: "could not read this pdf: " + String(e).slice(0, 100) }, { status: 400 });
+    }
+    if (!pages.length) return NextResponse.json({ error: "this pdf has no pages" }, { status: 400 });
+  }
 
-  return NextResponse.json({ jobId: job.id, documentId: doc.id, drgNo });
+  const doc = await prisma.document.create({
+    data: {
+      drgNo,
+      title: file.name,
+      vendor: "—",
+      sheets: pages.length || 1,
+      // "queued" = analyzed, waiting for the user to pick a method. Excluded
+      // from the demo takeover and from primary-doc selection in bootstrap:
+      // an abandoned upload must not hide the sample drawing.
+      status: "queue",
+      statusText: "CHOOSE METHOD",
+      updatedLabel: "now",
+      live: false,
+      fileMime: file.type || null,
+      srcPath: filePath,
+    },
+  });
+
+  // Thumbs only for a multi-page PDF (the grid), capped so a 50-page drop
+  // cannot blow up the response or the dialog.
+  const THUMB_CAP = 12;
+  const thumbs: (string | null)[] = [];
+  if (pages.length > 1) {
+    for (const p of pages.slice(0, THUMB_CAP)) {
+      thumbs.push(await pageThumb(filePath, p.index).catch(() => null));
+    }
+  }
+
+  const recommended: "vector" | "ocr" = !isPdf ? "ocr" : pages[0].kind === "vector" ? "vector" : "ocr";
+  return NextResponse.json({
+    documentId: doc.id,
+    drgNo,
+    isPdf,
+    pageCount: pages.length || 1,
+    pages: pages.map((p, i) => ({ ...p, thumb: thumbs[i] ?? null })),
+    thumbCap: THUMB_CAP,
+    recommended,
+    unsure: isPdf ? isUnsure(pages[0].textItems) : false,
+    extraFiles: files.length - 1,
+  });
 }

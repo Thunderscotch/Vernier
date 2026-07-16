@@ -78,6 +78,14 @@ type S = {
   upOpen: boolean;
   upFiles: { name: string; path: string }[];
   upStage: number;
+  // The upload modal is a small state machine now: analyzing the PDF and
+  // waiting for a method choice are not pipeline stages, so upStage (which
+  // encodes LOCATE/READ/PARSE/BALLOON) cannot express them.
+  upPhase: "empty" | "analyzing" | "review" | "running" | "done" | "failed";
+  upAnalysis: any | null;
+  upMethod: "vector" | "ocr";
+  upErr: string | null;
+  confirmOcr: boolean;
   confirmOpen: boolean;
   docQuery: string;
   qSel: number;
@@ -180,6 +188,11 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     upOpen: false,
     upFiles: [],
     upStage: -1,
+    upPhase: "empty",
+    upAnalysis: null,
+    upMethod: "vector",
+    upErr: null,
+    confirmOcr: false,
     confirmOpen: false,
     docQuery: "",
     qSel: 0,
@@ -1214,30 +1227,64 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
 
   openUpload() {
     clearInterval(this.upT);
-    this.setState({ upOpen: true, upFiles: [], upStage: -1 });
+    this.setState({ upOpen: true, upFiles: [], upStage: -1, upPhase: "empty", upAnalysis: null, upMethod: "vector", upErr: null });
   }
   closeUpload() {
     clearInterval(this.upT);
     this.setState({ upOpen: false });
   }
   setUpFiles(names: string[]) {
-    const files = names.map((n) => ({ name: n, path: /scan|\.tif/i.test(n) ? "scanned → OCR pipeline" : /\.pdf$/i.test(n) ? "digital PDF → exact extraction" : "image → OCR pipeline" }));
-    this.setState({ upFiles: files, upStage: 0 });
+    // No path guess here any more: the filename told us nothing true. The
+    // analyze step counts the PDF's actual text and reports the real verdict.
+    this.setState({ upFiles: names.map((n) => ({ name: n, path: "" })), upStage: 0 });
   }
   postUpload(body: any) {
     this.track("upload_started");
     const isForm = typeof FormData !== "undefined" && body instanceof FormData;
     const init: RequestInit = isForm ? { method: "POST", body } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    this.setState({ upPhase: isForm ? "analyzing" : "running", upErr: null });
     fetch("/api/uploads", init)
-      .then((r) => r.json())
-      .then((d) => {
-        if (!d || !d.jobId) throw new Error("no job");
-        this.upJob = d.jobId;
-        this.upSample = !!d.sample;
+      .then(async (r) => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+      .then(({ ok, d }) => {
+        if (!ok) throw new Error(d?.error || "upload failed");
+        // The sample path has no file to analyze — it starts immediately.
+        if (d.jobId) {
+          this.upJob = d.jobId;
+          this.upSample = !!d.sample;
+          this.upDoc = d.documentId;
+          this.setState({ upPhase: "running" });
+          this.pollJob();
+          return;
+        }
+        if (!d.documentId) throw new Error("no document");
         this.upDoc = d.documentId;
-        this.pollJob();
+        this.upSample = false;
+        // Analyzed: show what we found and let the user confirm the method.
+        this.setState({ upPhase: "review", upAnalysis: d, upMethod: d.recommended === "ocr" ? "ocr" : "vector" });
       })
-      .catch(() => this.toast("UPLOAD FAILED"));
+      .catch((e) => {
+        this.setState({ upPhase: "failed", upErr: String(e.message || e).slice(0, 160) });
+      });
+  }
+  // Phase 2: the user picked how to read the drawing.
+  startExtract() {
+    const id = this.upDoc;
+    if (!id) return;
+    const method = this.state.upMethod;
+    this.setState({ upPhase: "running", upStage: 0, confirmOcr: false });
+    fetch(`/api/documents/${id}/extract`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method }),
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .then((d) => {
+        if (!d.jobId) throw new Error("no job");
+        this.upJob = d.jobId;
+        this.pollJob();
+        this.track("extract_started", method);
+      })
+      .catch(() => this.setState({ upPhase: "failed", upErr: "Could not start extraction." }));
   }
   pollJob() {
     clearInterval(this.upT);
@@ -1248,12 +1295,13 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         const j = await (await fetch(`/api/jobs/${jid}`)).json();
         if (j.status === "failed") {
           clearInterval(this.upT);
-          this.setState({ upStage: 3 });
-          this.toast("EXTRACTION FAILED — NO CALLOUTS READ");
+          // This used to set upStage:3, painting a dead job as 87% and still
+          // working, forever. Failure is now its own state.
+          this.setState({ upPhase: "failed", upErr: j.error ? String(j.error).slice(0, 160) : "Extraction failed — no callouts read." });
           return;
         }
         const done = j.status === "done";
-        this.setState({ upStage: done ? 4 : j.stage });
+        this.setState({ upStage: done ? 4 : j.stage, upPhase: done ? "done" : "running" });
         if (done) clearInterval(this.upT);
       } catch {
         /* transient — keep polling */
@@ -1331,8 +1379,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     const rows = base.filter((d: any) => !q || d.no.toLowerCase().indexOf(q) >= 0 || d.t.toLowerCase().indexOf(q) >= 0 || d.v.toLowerCase().indexOf(q) >= 0);
     return rows.map((d: any) =>
       Object.assign({}, d, {
-        pillBg: pill[d.st][0],
-        pillC: pill[d.st][1],
+        // Unguarded, an unknown status crashes the whole documents list.
+        pillBg: (pill[d.st] || pill.queue)[0],
+        pillC: (pill[d.st] || pill.queue)[1],
         open: () => {
           if (d.id) this.openDocument(d.id);
           else this.setState({ screen: "workspace" });
@@ -1341,6 +1390,70 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     );
   }
 
+  // Upload-dialog bindings. Split out of renderVals to keep that method readable.
+  uploadVals(): any {
+    const s = this.state;
+    const a = s.upAnalysis;
+    const pages: any[] = a?.pages || [];
+    const rec = a?.recommended || "vector";
+    const vector = a?.isPdf && pages[0]?.kind === "vector";
+    const items = pages[0]?.textItems ?? 0;
+    // Say what it means, not what the parser saw. The dropzone already ships
+    // this app's plain word for a vector PDF: "DIGITAL CAD PDF".
+    const evidence = !a?.isPdf
+      ? "AN IMAGE, NOT A PDF · READ BY IMAGE RECOGNITION · ~5s PER SHEET"
+      : a?.unsure
+        ? `ONLY ${items} TEXT ITEMS — THIS MAY BE A SCAN WITH A TYPED TITLE BLOCK · PICK ONE`
+        : vector
+          ? `DIGITAL CAD PDF · ${items} TEXT ITEMS COME OUT EXACT · INSTANT`
+          : "NO TEXT IN THIS PDF — IT'S A PICTURE OF A DRAWING · ~5s PER SHEET";
+    return {
+      upPhase: s.upPhase,
+      upErr: s.upErr,
+      upIsReview: s.upPhase === "review",
+      upIsAnalyzing: s.upPhase === "analyzing",
+      upIsFailed: s.upPhase === "failed",
+      upIsRunning: s.upPhase === "running",
+      upPages: pages,
+      upPageCount: a?.pageCount || 0,
+      upMultiPage: (a?.pageCount || 0) > 1,
+      upHiddenPages: Math.max(0, (a?.pageCount || 0) - (a?.thumbCap || 12)),
+      upExtraFiles: a?.extraFiles || 0,
+      upEvidence: evidence,
+      upUnsure: !!a?.unsure,
+      upRecommended: rec,
+      upMethod: s.upMethod,
+      upMethodBg: {
+        vector: s.upMethod === "vector" ? "var(--ink)" : "var(--panel)",
+        ocr: s.upMethod === "ocr" ? "var(--ink)" : "var(--panel)",
+      },
+      upMethodC: {
+        vector: s.upMethod === "vector" ? "var(--panel)" : "var(--ink2)",
+        ocr: s.upMethod === "ocr" ? "var(--panel)" : "var(--ink2)",
+      },
+      // Only PDFs with real text can be read exactly; don't offer it otherwise.
+      upCanVector: !!vector,
+      setUpMethod: {
+        vector: () => this.setState({ upMethod: "vector" }),
+        ocr: () => this.setState({ upMethod: "ocr" }),
+      },
+      upConfirmLabel: (a?.pageCount || 0) > 1 ? `Extract sheet 1 of ${a.pageCount} →` : "Extract →",
+      // Choosing image recognition on a digital PDF is a real downgrade, not a
+      // preference: it costs ~5s a sheet and hands back fuzzier values that
+      // land in the review queue. Name the consequence before doing it.
+      runExtract: () => {
+        if (this.state.upMethod === "ocr" && vector) this.setState({ confirmOcr: true });
+        else this.startExtract();
+      },
+      confirmOcrOpen: s.confirmOcr,
+      confirmOcrItems: String(items),
+      closeConfirmOcr: () => this.setState({ confirmOcr: false }),
+      overrideOcr: () => this.startExtract(),
+      // A queued shell exists on the server the moment we analyze, so an
+      // accidental backdrop click must not silently abandon it.
+      upLocked: s.upPhase === "review" || s.upPhase === "analyzing",
+    };
+  }
   // Find-bar bindings. Split out of renderVals to keep that method readable.
   searchVals(): any {
     const s = this.state;
@@ -1719,8 +1832,10 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       upOpen: s.upOpen,
       closeUpload: () => this.closeUpload(),
       openUpload: () => this.openUpload(),
-      upEmpty: s.upFiles.length === 0,
-      upHasFiles: s.upFiles.length > 0,
+      upEmpty: s.upPhase === "empty",
+      // The staged progress bar belongs to the pipeline only. Analyzing,
+      // choosing a method, and failing are their own states.
+      upHasFiles: s.upPhase === "running" || s.upPhase === "done",
       upFiles: s.upFiles,
       onDrop: (e: any) => {
         e.preventDefault();
@@ -1753,12 +1868,13 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         this.postUpload({ sample: true });
       },
       upProj: "—",
-      upSheets: st >= 2 ? "2" : "—",
+      upSheets: s.upAnalysis?.pageCount ? String(s.upAnalysis.pageCount) : st >= 2 ? "1" : "—",
       upSt: { a: stC(0), b: stC(1), c: stC(2), d: stC(3) },
       upBarW: Math.min(100, Math.round(((st + 1) / 4.6) * 100)),
       upStatus: st >= 4 ? "DONE — EXTRACTION COMPLETE" : st >= 0 ? "PROCESSING — " + ["LOCATE", "READ", "PARSE", "BALLOON"][Math.min(st, 3)] + "…" : "",
       upDone: st >= 4,
       fromUpload: () => this.fromUpload(),
+      ...this.uploadVals(),
       confirmOpen: s.confirmOpen,
       confirmNeeds: String(needsN),
       closeConfirm: () => this.setState({ confirmOpen: false }),

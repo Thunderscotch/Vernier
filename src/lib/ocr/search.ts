@@ -86,7 +86,12 @@ export function toSafeRegExp(query: string): RegExp | null {
 /** A characteristic for a matched line the grammar does not recognize. */
 export function textChar(l: OcrLine): ParsedChar {
   const t = l.text.replace(/\s+/g, " ").trim().slice(0, TXT_MAX);
-  return { type: "TXT", sym: "none", unit: "", disp: t, raw: t, conf: l.conf || 0.5 };
+  // Capped deliberately, and NOT taken from the line. Vector lines carry
+  // conf 1.0 (the text is exact), but "the characters are exact" is not
+  // "this is a real characteristic" — the grammar just rejected it. Passing
+  // 1.0 through would put junk below the needs-review threshold (conf < 0.95)
+  // and hide it from the queue that exists to catch it.
+  return { type: "TXT", sym: "none", unit: "", disp: t, raw: t, conf: Math.min(0.5, l.conf || 0.5) };
 }
 
 /** Does this line match the query? Comparison-only folding, both sides. */

@@ -29,12 +29,13 @@ model Document {
   revision     String?
   sheets       Int              @default(1)
   charCount    Int              @default(0) // display count for demo docs (live docs count real chars)
-  status       String // review | proc | ok | fail | queue
+  status       String // review | proc | ok | fail | queue(uploaded, awaiting method choice)
   statusText   String
   reviewer     String?
   updatedLabel String?
   live         Boolean          @default(false)
   fileMime     String?
+  srcPath      String? // the uploaded file, kept so extraction can run after the method is chosen
   imagePath    String? // rendered/normalized drawing image for the canvas background
   imageW       Int?
   imageH       Int?

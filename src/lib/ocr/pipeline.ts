@@ -1,9 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { prisma } from "@/lib/db";
 import { parseDrawingCallout, type ParsedChar } from "./parse";
-import { toDrawingImage } from "./raster";
+import { toDrawingImage, pdfRenderScale } from "./raster";
 import { ocrLines, type OcrLine } from "./ocr";
 import { putOcrLines } from "./cache";
+import { vectorLines, analyzePdf } from "./vector";
 
 // The extraction pipeline: LOCATE (rasterize) → READ (OCR) → PARSE (grammar)
 // → BALLOON (number + place). Real work for uploaded drawings; the sample
@@ -72,7 +73,7 @@ export async function recognizePlaced(pngPath: string): Promise<PlacedCallout[]>
 export async function runPipeline(
   jobId: string,
   documentId: string,
-  opts: { sample?: boolean; filePath?: string; mime?: string },
+  opts: { sample?: boolean; filePath?: string; mime?: string; method?: "vector" | "ocr" },
 ): Promise<void> {
   try {
     await setJob(jobId, { stage: 0, pct: 10 });
@@ -93,15 +94,26 @@ export async function runPipeline(
 
     if (!opts.filePath) throw new Error("no file");
 
-    // LOCATE — render the drawing to a canvas-ready image
+    // LOCATE — render the drawing to a canvas-ready image. Both methods need
+    // it: the canvas shows the rendered page either way.
     const { pngPath, width, height } = await toDrawingImage(opts.filePath, opts.mime || "");
     await setJob(jobId, { stage: 0, pct: 26 });
 
-    // READ + PARSE — OCR the callouts, run the grammar over each line.
-    // Keep the lines: search reads them from the cache instead of re-OCRing,
-    // so a drawing is OCR'd once, at upload, and every later search is a filter.
+    // READ + PARSE — get the callout text, then run the grammar over each line.
+    // Keep the lines: search reads them from the cache instead of re-reading,
+    // so a drawing is read once, at upload, and every later search is a filter.
     await setJob(jobId, { stage: 1, pct: 46 });
-    const lines = await ocrLines(pngPath);
+    const isPdf = /pdf/i.test(opts.mime || "") || /\.pdf$/i.test(opts.filePath);
+    let lines;
+    if (opts.method === "vector" && isPdf) {
+      // Native text: the values are already in the file, exact. No OCR.
+      // Scale must match the render above or the boxes land in the wrong place.
+      const pages = await analyzePdf(opts.filePath);
+      const p0 = pages[0];
+      lines = await vectorLines(opts.filePath, 1, p0 ? pdfRenderScale(p0.widthPt) : 1);
+    } else {
+      lines = await ocrLines(pngPath);
+    }
     await putOcrLines(documentId, pngPath, lines).catch(() => {
       /* cache is an optimization: a failed write must not fail the upload */
     });
@@ -129,7 +141,8 @@ export async function runPipeline(
         status: placed.length ? "review" : "fail",
         statusText: placed.length ? `NEEDS REVIEW · ${needs}` : "NO CALLOUTS FOUND",
         charCount: placed.length,
-        sheets: 1,
+        // sheets is set at upload from the real page count — don't clobber it
+        // back to 1 here, or a 3-sheet PDF reports "1 SHEET" after extraction.
         imagePath: pngPath,
         imageW: width,
         imageH: height,
@@ -141,5 +154,10 @@ export async function runPipeline(
     await setJob(jobId, { stage: 3, pct: 100, status: "done" });
   } catch (e) {
     await setJob(jobId, { status: "failed", error: String(e).slice(0, 200) });
+    // The Document used to keep status:"proc"/"PROCESSING" forever when the
+    // pipeline threw — a permanently "processing" row with no way back.
+    await prisma.document
+      .update({ where: { id: documentId }, data: { status: "fail", statusText: "EXTRACTION FAILED" } })
+      .catch(() => {});
   }
 }
