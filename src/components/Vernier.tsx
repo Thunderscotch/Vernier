@@ -14,6 +14,8 @@ import {
   renderSettings,
 } from "./parts/Screens";
 import { renderModals } from "./parts/Modals";
+import { fold, toSafeRegExp } from "@/lib/ocr/search";
+import { parseDrawingCallout } from "@/lib/ocr/parse";
 
 export type Char = {
   id: string;
@@ -96,6 +98,12 @@ type S = {
   winW: number;
   panelOpen: boolean;
   rechecking: boolean;
+  searchOpen: boolean;
+  searchQ: string;
+  searchScope: "dims" | "all";
+  searchOnly: boolean;
+  ocrLines: { text: string; cx: number; cy: number; w: number; h: number; conf: number }[] | null;
+  ocrWarming: boolean;
   docsData: any[] | null;
   teamData: any[] | null;
   sessionUser: { name: string; role: string; initials: string } | null;
@@ -192,6 +200,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     winW: 1440,
     panelOpen: false,
     rechecking: false,
+    searchOpen: false,
+    searchQ: "",
+    searchScope: "dims",
+    searchOnly: false,
+    ocrLines: null,
+    ocrWarming: false,
     docsData: null,
     teamData: null,
     sessionUser: null,
@@ -226,14 +240,27 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
             zoom: null,
             panelOpen: false,
             expBalloons: true,
+            // Search state belongs to the drawing, not the session.
+            searchOpen: false,
+            searchQ: "",
+            searchOnly: false,
+            ocrLines: null,
+            ocrWarming: false,
           },
-          () => setTimeout(() => this.zoomFit(), 60),
+          () => {
+            setTimeout(() => this.zoomFit(), 60);
+            // Warm the OCR cache now, while the drawing is loading and the user
+            // already expects to wait — so the first search is instant instead
+            // of stalling on a cold read.
+            if (d.hasImage) this.loadOcrLines();
+          },
         );
         this.track("open", d.drgNo);
       })
       .catch(() => this.toast("COULD NOT OPEN DOCUMENT"));
   }
 
+  ocrT?: any;
   resizeH?: () => void;
   upJob?: string;
   upSample?: boolean;
@@ -369,6 +396,19 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     fn(chars);
     this.setState(Object.assign({ chars, saved: this.nowStamp() }, extra || {}) as S);
   }
+  // Does a ballooned characteristic match the current query? Same folding as
+  // the OCR-line search, so "show me only the M8s" agrees with what the search
+  // found.
+  charMatches(c: Char): boolean {
+    const re = toSafeRegExp(this.state.searchQ);
+    if (!re) return true;
+    return re.test(fold([c.raw, c.disp, this.disp(c)].filter(Boolean).join(" ")));
+  }
+  // "MATCHES ONLY" is a view filter, never a delete: iterating queries must not
+  // destroy the balloons an earlier query produced.
+  searchFilterOn(): boolean {
+    return this.state.searchOpen && this.state.searchOnly && !!this.state.searchQ.trim();
+  }
   visible() {
     const s = this.state;
     const list = s.chars.filter((c) =>
@@ -380,7 +420,8 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
             ? c.st === "edited"
             : c.st === "verified",
     );
-    return [...list].sort(s.sortConf ? (a, b) => a.conf - b.conf : (a, b) => a.n - b.n);
+    const scoped = this.searchFilterOn() ? list.filter((c) => this.charMatches(c)) : list;
+    return [...scoped].sort(s.sortConf ? (a, b) => a.conf - b.conf : (a, b) => a.n - b.n);
   }
   compactV() {
     const s = this.state;
@@ -634,6 +675,98 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         this.toast("RECHECK FAILED — TRY AGAIN");
       });
   }
+  // Pull the drawing's OCR lines so search can match locally: the count and the
+  // canvas highlight update as you type, with no request per keystroke. On a
+  // cache miss the server hands back a job instead of blocking, and we poll it
+  // with the same progress machinery the upload flow uses.
+  loadOcrLines() {
+    const id = this.state.activeDoc?.id || this.liveDocId;
+    if (!id || this.state.ocrLines || this.state.ocrWarming) return;
+    this.setState({ ocrWarming: true });
+    fetch(`/api/documents/${id}/ocr`)
+      .then((r) => (r.ok || r.status === 202 ? r.json() : Promise.reject(r)))
+      .then((d) => {
+        if (d.ready && Array.isArray(d.lines)) {
+          this.setState({ ocrLines: d.lines, ocrWarming: false });
+        } else if (d.jobId) {
+          this.pollOcrJob(d.jobId, id);
+        } else {
+          this.setState({ ocrWarming: false });
+        }
+      })
+      .catch(() => {
+        this.setState({ ocrWarming: false });
+        this.toast("COULD NOT READ THE SHEET");
+      });
+  }
+  pollOcrJob(jobId: string, docId: string) {
+    clearInterval(this.ocrT);
+    this.ocrT = setInterval(() => {
+      fetch(`/api/jobs/${jobId}`)
+        .then((r) => r.json())
+        .then((j) => {
+          if (j.status === "done") {
+            clearInterval(this.ocrT);
+            fetch(`/api/documents/${docId}/ocr`)
+              .then((r) => r.json())
+              .then((d) => this.setState({ ocrLines: Array.isArray(d.lines) ? d.lines : [], ocrWarming: false }));
+          } else if (j.status === "failed") {
+            clearInterval(this.ocrT);
+            this.setState({ ocrWarming: false });
+            this.toast("COULD NOT READ THE SHEET");
+          }
+        })
+        .catch(() => {
+          clearInterval(this.ocrT);
+          this.setState({ ocrWarming: false });
+        });
+    }, 700);
+  }
+  // Matches for the current query, computed client-side from the cached lines.
+  searchHits(): { text: string; cx: number; cy: number; w: number; h: number; conf: number }[] {
+    const s = this.state;
+    if (!s.ocrLines || !s.searchQ.trim()) return [];
+    const re = toSafeRegExp(s.searchQ);
+    if (!re) return [];
+    return s.ocrLines.filter((l) => {
+      if (!re.test(fold(l.text))) return false;
+      return s.searchScope === "all" || !!parseDrawingCallout(l.text);
+    });
+  }
+  runSearch() {
+    if (this.state.rechecking) return;
+    const id = this.state.activeDoc?.id || this.liveDocId;
+    const query = this.state.searchQ.trim();
+    if (!id || !query) return;
+    this.setState({ rechecking: true });
+    this.toast("BALLOONING MATCHES…");
+    fetch(`/api/documents/${id}/recheck`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "search", query, scope: this.state.searchScope }),
+    })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .then((data) => {
+        this.pushUndo();
+        const chars = Array.isArray(data.chars) ? data.chars : this.state.chars;
+        this.setState({ chars, rechecking: false, saved: this.nowStamp() });
+        const { matched = 0, added = 0, skipped = 0 } = data;
+        // "nothing matched" and "everything matched was already ballooned" are
+        // different answers and must not collapse into one message.
+        this.toast(
+          !matched
+            ? "NO MATCHES FOR " + query.toUpperCase()
+            : added
+              ? added + " BALLOON" + (added === 1 ? "" : "S") + " ADDED"
+              : skipped + " MATCH" + (skipped === 1 ? "" : "ES") + " — ALREADY BALLOONED",
+        );
+        this.track("search_balloon", query);
+      })
+      .catch(() => {
+        this.setState({ rechecking: false });
+        this.toast("SEARCH FAILED — TRY AGAIN");
+      });
+  }
   nextNeeds() {
     const list = this.visible();
     const s = this.state;
@@ -705,7 +838,13 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       return;
     }
     if (s.screen === "workspace") {
-      if (k === "j" || k === "J") this.moveSel(1);
+      if (k === "f" || k === "F") {
+        e.preventDefault();
+        if (this.state.activeDoc?.hasImage) {
+          this.setState({ searchOpen: true });
+          this.loadOcrLines();
+        }
+      } else if (k === "j" || k === "J") this.moveSel(1);
       else if (k === "k" || k === "K") this.moveSel(-1);
       else if (k === "n" || k === "N") this.nextNeeds();
       else if (k === "v" || k === "V") {
@@ -886,7 +1025,11 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     const halos = HALOS;
     const shape = this.shapeV();
     const R = opts.r || this.balR();
-    const list = s.chars.filter((c) => c.sheet === (opts.sheet || s.sheet));
+    let list = s.chars.filter((c) => c.sheet === (opts.sheet || s.sheet));
+    // The MATCHES ONLY view filter applies to the canvas too, so the drawing and
+    // the panel agree. Exports pass static:true and are never filtered — a view
+    // preference must not silently change the delivered artifact.
+    if (!opts.static && this.searchFilterOn()) list = list.filter((c) => this.charMatches(c));
     list.forEach((c) => {
       const b = c.box;
       const sel = !opts.static && (c.id === s.selId || s.multi.indexOf(c.id) >= 0);
@@ -932,6 +1075,29 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       els.push(E("circle", { key: "me1", cx: m.x1, cy: m.y1, r: 3.5, fill: "#2456A6" }));
       els.push(E("circle", { key: "me2", cx: m.x2, cy: m.y2, r: 3.5, fill: "#2456A6" }));
       els.push(E("g", { key: "mel" }, [E("rect", { key: "r", x: (m.x1 + m.x2) / 2 - 38, y: (m.y1 + m.y2) / 2 - 30, width: 76, height: 22, rx: 4, fill: "#10161B" }), E("text", { key: "t", x: (m.x1 + m.x2) / 2, y: (m.y1 + m.y2) / 2 - 15, textAnchor: "middle", fill: "#FFFFFF", style: { font: "500 12px 'IBM Plex Mono',monospace" } }, mm + " mm")]));
+    }
+    // Live search preview: show WHERE the matches are before anything is
+    // written. Dashed blue, deliberately unlike a committed orange balloon.
+    if (!opts.static && s.searchOpen && s.searchQ.trim()) {
+      this.searchHits().forEach((l, i) => {
+        const w = Math.max(44, Math.round(l.w)) + 10;
+        const h = Math.max(20, Math.round(l.h)) + 10;
+        els.push(
+          E("rect", {
+            key: "sh" + i,
+            x: Math.round(l.cx - w / 2),
+            y: Math.round(l.cy - h / 2),
+            width: w,
+            height: h,
+            rx: 4,
+            fill: "#2456A6",
+            fillOpacity: 0.08,
+            stroke: "#2456A6",
+            strokeWidth: 1.6,
+            strokeDasharray: "5 3",
+          }),
+        );
+      });
     }
     if (!opts.static && s.lasso) {
       const L = s.lasso;
@@ -1026,6 +1192,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       { t: "Go to Review Queue", k: "", run: go("review") },
       { t: "Go to Exports", k: "⌘E", run: go("exports") },
       { t: "Upload drawings", k: "", run: () => this.openUpload() },
+      ...(hasDoc && this.state.activeDoc?.hasImage
+        ? [{ t: "Find callouts and balloon them", k: "F", run: () => { this.setState({ screen: "workspace", searchOpen: true }); this.loadOcrLines(); } }]
+        : []),
       ...(hasDoc
         ? [
             { t: "Verify all characteristics", k: "", run: () => { this.setState({ screen: "workspace" }); this.verifyAll(); } },
@@ -1172,6 +1341,48 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     );
   }
 
+  // Find-bar bindings. Split out of renderVals to keep that method readable.
+  searchVals(): any {
+    const s = this.state;
+    const q = s.searchQ.trim();
+    const hits = s.searchOpen && q ? this.searchHits() : [];
+    const already = hits.filter((l) => {
+      const cx = l.cx,
+        cy = l.cy;
+      return s.chars.some((c) => Math.hypot(c.box[0] + c.box[2] / 2 - cx, c.box[1] + c.box[3] / 2 - cy) < 34);
+    }).length;
+    const dims = hits.filter((l) => !!parseDrawingCallout(l.text)).length;
+    return {
+      searchOpen: s.searchOpen,
+      searchQ: s.searchQ,
+      searchScope: s.searchScope,
+      searchOnly: s.searchOnly,
+      searchWarming: s.ocrWarming,
+      searchReady: !!s.ocrLines,
+      searchHitCount: hits.length,
+      searchNewCount: hits.length - already,
+      // Broken out so "12 matches" can't hide "9 dimensions + 3 text".
+      searchDimCount: dims,
+      searchTxtCount: hits.length - dims,
+      searchHasQuery: !!q,
+      openSearch: () => {
+        this.setState({ searchOpen: true });
+        this.loadOcrLines();
+      },
+      closeSearch: () => this.setState({ searchOpen: false, searchQ: "", searchOnly: false }),
+      onSearchQ: (e: any) => this.setState({ searchQ: e.target.value }),
+      setSearchScope: {
+        dims: () => this.setState({ searchScope: "dims" }),
+        all: () => this.setState({ searchScope: "all" }),
+      },
+      toggleSearchOnly: () => this.setState({ searchOnly: !s.searchOnly }),
+      runSearch: () => this.runSearch(),
+      searchKey: (e: any) => {
+        if (e.key === "Enter") this.runSearch();
+        if (e.key === "Escape") this.setState({ searchOpen: false, searchQ: "", searchOnly: false });
+      },
+    };
+  }
   renderVals(): any {
     const s = this.state;
     const z = this.zoomV();
@@ -1435,6 +1646,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       rechecking: s.rechecking,
       recheckMissed: () => this.recheck("missed"),
       recheckFull: () => this.recheck("full"),
+      ...this.searchVals(),
       workDrg: ad?.drgNo || "SPW-2214-A",
       // State-preserving return to the open drawing (rail no longer has Workspace).
       // Explicit binding — gating on workDrg would show a bogus back button (it

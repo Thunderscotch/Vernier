@@ -51,7 +51,11 @@ export function renderWorkspace(v: any) {
         {!v.isMobile && <span style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink2);white-space:nowrap")}>{v.vDone}/{v.vTotal} ✓</span>}
         {v.canRecheck && (
           <>
-            <E as="button" onClick={v.recheckMissed} title="Recheck — find and add missed callouts" s="border:1.5px solid var(--alloy);background:var(--panel);color:var(--ink2);cursor:pointer;padding:6px 9px;border-radius:5px;display:grid;place-items:center;flex:0 0 auto" h="background:var(--wash);color:var(--ink)" f="outline:2px solid var(--blue);outline-offset:1px" style={{ opacity: v.rechecking ? 0.55 : 1 }}>
+            <E as="button" onClick={v.openSearch} aria-label="Find and balloon callouts" title="Find callouts and balloon them (F)" s="display:flex;align-items:center;gap:6px;border:1.5px solid var(--alloy);background:var(--panel);color:var(--ink2);cursor:pointer;padding:6px 10px;border-radius:5px;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.6px;flex:0 0 auto" h="background:var(--wash);color:var(--ink)" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: v.searchOpen ? "var(--wash)" : "var(--panel)", color: v.searchOpen ? "var(--ink)" : "var(--ink2)" }}>
+              <Svg width={14} height={14} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" html='<circle cx="8" cy="8" r="5.2"></circle><path d="M12 12 L15.5 15.5"></path>' />
+              FIND
+            </E>
+            <E as="button" onClick={v.recheckMissed} title="Recheck — find and add missed callouts" aria-label="Recheck for missed callouts" s="border:1.5px solid var(--alloy);background:var(--panel);color:var(--ink2);cursor:pointer;padding:6px 9px;border-radius:5px;display:grid;place-items:center;flex:0 0 auto" h="background:var(--wash);color:var(--ink)" f="outline:2px solid var(--blue);outline-offset:1px" style={{ opacity: v.rechecking ? 0.55 : 1 }}>
               <Svg width={16} height={16} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" html='<circle cx="7.6" cy="7.6" r="4.8"></circle><path d="M11.2,11.2 L15.5,15.5 M7.6,5.4 v4.4 M5.4,7.6 h4.4"></path>' />
             </E>
             <E as="button" onClick={v.recheckFull} title="Re-recognize — redo detection (keeps verified + manual)" s="border:1.5px solid var(--alloy);background:var(--panel);color:var(--ink2);cursor:pointer;padding:6px 9px;border-radius:5px;display:grid;place-items:center;flex:0 0 auto" h="background:var(--wash);color:var(--ink)" f="outline:2px solid var(--blue);outline-offset:1px" style={{ opacity: v.rechecking ? 0.55 : 1 }}>
@@ -66,6 +70,62 @@ export function renderWorkspace(v: any) {
           <E as="button" onClick={v.togglePanel} title="Toggle characteristics panel" s="border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);cursor:pointer;padding:6px 9px;border-radius:5px;font-size:14px;line-height:1;flex:0 0 auto" h="background:var(--wash);color:var(--ink)" style={{ background: v.panelOpen ? "var(--wash)" : "var(--panel)" }}>≣</E>
         )}
       </div>
+
+      {/* find bar — a persistent strip, not a popover: search is iterative, so
+          it must survive clicking onto the drawing to inspect a match */}
+      {v.searchOpen && (
+        <div style={sx("flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--alloy);flex-wrap:wrap")}>
+          <E
+            as="input"
+            autoFocus
+            value={v.searchQ}
+            onChange={v.onSearchQ}
+            onKeyDown={v.searchKey}
+            aria-label="Search the drawing"
+            placeholder={v.searchWarming ? "Reading the sheet…" : "Find on the drawing — Ø20, M8, R5, ±0.2, * wildcard"}
+            disabled={v.searchWarming}
+            s="width:290px;box-sizing:border-box;padding:6px 10px;border:1px solid var(--alloy);border-radius:5px;font:500 11.5px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none"
+            f="outline:2px solid var(--blue);outline-offset:0"
+          />
+
+          {/* The one-time cost is explained, so a slow first read reads as
+              progress rather than as a hang. */}
+          {v.searchWarming && (
+            <span style={sx("font:500 10px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.4px")} aria-live="polite">
+              READING THE SHEET ONCE · NEXT SEARCH IS INSTANT
+            </span>
+          )}
+
+          {/* The count is the decision, so it leads and it announces itself. */}
+          {!v.searchWarming && v.searchHasQuery && (
+            <span aria-live="polite" style={sx("display:flex;align-items:baseline;gap:6px")}>
+              <span style={{ font: "600 17px 'IBM Plex Mono',monospace", color: v.searchHitCount ? "var(--ink)" : "var(--ink3)" }}>{v.searchHitCount}</span>
+              <span style={sx("font:600 10px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.6px")}>
+                {v.searchHitCount === 1 ? "MATCH" : "MATCHES"}
+                {v.searchHitCount > 0 && v.searchTxtCount > 0 ? ` · ${v.searchDimCount} DIM + ${v.searchTxtCount} TEXT` : ""}
+                {v.searchHitCount > 0 ? ` · ${v.searchNewCount} NEW` : ""}
+              </span>
+            </span>
+          )}
+
+          <div style={{ flex: 1 }} />
+
+          <label style={sx("display:flex;align-items:center;gap:6px;cursor:pointer;font:600 10px 'IBM Plex Mono',monospace;color:var(--ink2);letter-spacing:0.5px")} title="Also match notes, part marks and other non-dimensional text">
+            <input type="checkbox" checked={v.searchScope === "all"} onChange={v.searchScope === "all" ? v.setSearchScope.dims : v.setSearchScope.all} style={{ accentColor: "#2456A6" }} />
+            ALL TEXT
+          </label>
+
+          <E as="button" onClick={v.toggleSearchOnly} aria-pressed={v.searchOnly} title="Show only the balloons matching this query (a view filter — nothing is deleted)" s="border:1px solid var(--alloy);border-radius:5px;cursor:pointer;padding:5px 9px;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.5px" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: v.searchOnly ? "var(--ink)" : "var(--panel)", color: v.searchOnly ? "var(--panel)" : "var(--ink2)" }}>
+            MATCHES ONLY
+          </E>
+
+          <E as="button" onClick={v.runSearch} disabled={!v.searchNewCount || v.rechecking || v.searchWarming} title="Balloon the matches that aren't ballooned yet" s="border:none;background:#F25C05;color:#FFFFFF;font:600 12px 'Instrument Sans',sans-serif;padding:6px 13px;border-radius:5px;cursor:pointer" h="background:#D94F00" f="outline:2px solid var(--blue);outline-offset:1px" style={{ opacity: !v.searchNewCount || v.rechecking || v.searchWarming ? 0.45 : 1 }}>
+            {v.searchNewCount ? `Balloon ${v.searchNewCount}` : "Balloon"}
+          </E>
+
+          <E as="button" onClick={v.closeSearch} aria-label="Close find" title="Close (Esc)" s="border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:15px;line-height:1;padding:4px 6px;border-radius:4px" h="background:var(--wash);color:var(--ink)">×</E>
+        </div>
+      )}
 
       <div style={{ ...sx("flex:1;min-height:0;display:flex"), position: "relative" }}>
         {/* tool rail */}
@@ -114,7 +174,7 @@ export function renderWorkspace(v: any) {
               <button onClick={v.setView.boxes} style={{ padding: "3.5px 10px", border: "none", cursor: "pointer", font: "600 10px 'IBM Plex Mono',monospace", whiteSpace: "nowrap", borderLeft: "1px solid var(--alloy)", background: v.viewBg.boxes, color: v.viewC.boxes }}>BOXES</button>
               <button onClick={v.setView.raw} style={{ padding: "3.5px 10px", border: "none", cursor: "pointer", font: "600 10px 'IBM Plex Mono',monospace", whiteSpace: "nowrap", borderLeft: "1px solid var(--alloy)", background: v.viewBg.raw, color: v.viewC.raw }}>RAW OCR</button>
             </div>
-            <span style={sx("flex:1 1 auto;min-width:0;color:var(--ink4);letter-spacing:0.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>J/K NAV · N NEXT ⚠ · V VERIFY · B BALLOON (DRAG) · DEL REMOVE · R RENUMBER · ⌘Z UNDO</span>
+            <span style={sx("flex:1 1 auto;min-width:0;color:var(--ink4);letter-spacing:0.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>J/K NAV · N NEXT ⚠ · V VERIFY · F FIND · B BALLOON (DRAG) · DEL REMOVE · R RENUMBER · ⌘Z UNDO</span>
             <div style={{ width: "1px", height: "16px", background: "var(--divider)", flex: "0 0 auto" }} />
             <div style={sx("display:flex;align-items:center;gap:2px;flex:0 0 auto")}>
               <E as="button" onClick={v.zoomOut} s="border:none;background:transparent;cursor:pointer;color:var(--ink2);font-size:14px;padding:2px 7px;border-radius:4px" h="background:var(--wash);color:var(--ink)">−</E>

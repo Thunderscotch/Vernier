@@ -1,0 +1,132 @@
+import { describe, it, expect } from "vitest";
+import { fold, toSafeRegExp, matchLines, textChar } from "./search";
+import type { OcrLine } from "./ocr";
+
+const line = (text: string, over: Partial<OcrLine> = {}): OcrLine => ({ text, cx: 100, cy: 100, w: 60, h: 20, conf: 0.9, ...over });
+
+describe("fold", () => {
+  it("folds non-Latin diameter glyphs to a single form", () => {
+    const f = fold("Ø20");
+    expect(fold("⌀20")).toBe(f);
+    expect(fold("∅20")).toBe(f);
+  });
+
+  it("folds a capital O to a diameter sign ONLY next to a digit", () => {
+    // The OCR confusion we must catch:
+    expect(fold("O20")).toBe(fold("Ø20"));
+    // ...without corrupting ordinary drawing words. This is the regression that
+    // would make the product's most common query match half the title block.
+    expect(fold("TOP VIEW")).toBe("TOP VIEW");
+    expect(fold("HOLE")).toBe("HOLE");
+    expect(fold("SECTION A-A")).toBe("SECTION A-A");
+  });
+
+  it("recovers the mojibake diameter sign", () => {
+    expect(fold("Ã˜20")).toBe(fold("Ø20"));
+  });
+
+  it("folds the multiplication sign between digits only", () => {
+    expect(fold("5x20")).toBe(fold("5×20"));
+    expect(fold("5 X 20")).toBe(fold("5×20"));
+    expect(fold("BOX")).toBe("BOX"); // must not become BO×
+  });
+
+  it("folds degree and tolerance forms", () => {
+    expect(fold("45º")).toBe(fold("45°"));
+    expect(fold("+/-0.2")).toBe(fold("±0.2"));
+    expect(fold("+-0.2")).toBe(fold("±0.2"));
+  });
+
+  it("is case-insensitive and whitespace-normalized", () => {
+    expect(fold("  m8  ×  1.25 ")).toBe(fold("M8×1.25"));
+  });
+});
+
+describe("toSafeRegExp", () => {
+  it("returns null for an empty or whitespace query", () => {
+    expect(toSafeRegExp("")).toBeNull();
+    expect(toSafeRegExp("   ")).toBeNull();
+  });
+
+  it("treats regex metacharacters as literal text", () => {
+    const re = toSafeRegExp("(a+)+$");
+    expect(re).not.toBeNull();
+    expect(re!.test(fold("(a+)+$"))).toBe(true); // literal match
+    expect(re!.test(fold("aaaaaa"))).toBe(false); // NOT interpreted as a pattern
+  });
+
+  it("cannot catastrophically backtrack on a ReDoS-shaped query", () => {
+    // The whole reason raw regex is not offered. If this ever hangs instead of
+    // failing, someone has reintroduced user-controlled quantifiers.
+    const re = toSafeRegExp("(a+)+$")!;
+    const hay = fold("a".repeat(60));
+    const t0 = Date.now();
+    expect(re.test(hay)).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(100);
+  });
+
+  it("supports * and ? wildcards", () => {
+    expect(toSafeRegExp("Ø*H7")!.test(fold("Ø45.0 H7"))).toBe(true);
+    expect(toSafeRegExp("M?")!.test(fold("M8"))).toBe(true);
+    expect(toSafeRegExp("Ø*H7")!.test(fold("Ø45.0 G6"))).toBe(false);
+  });
+});
+
+describe("matchLines", () => {
+  const lines = [
+    line("Ø120.0 ±0.5"),
+    line("M8×1.25 - 6H"),
+    line("R5.0"),
+    line("TOP VIEW"),
+    line("ISMB400"),
+    line("SECTION A-A"),
+  ];
+
+  it("returns nothing for an empty query (never everything)", () => {
+    expect(matchLines(lines, "", "all")).toHaveLength(0);
+    expect(matchLines(lines, "   ", "all")).toHaveLength(0);
+  });
+
+  it("matches a diameter query without matching words containing O", () => {
+    const hits = matchLines(lines, "Ø", "all").map((m) => m.l.text);
+    expect(hits).toContain("Ø120.0 ±0.5");
+    expect(hits).not.toContain("TOP VIEW");
+    expect(hits).not.toContain("SECTION A-A");
+  });
+
+  it("dims scope keeps the grammar's noise filter; all scope does not", () => {
+    // ISMB400 is a steel profile, deliberately rejected by parseDrawingCallout.
+    expect(matchLines(lines, "ISMB400", "dims")).toHaveLength(0);
+    const all = matchLines(lines, "ISMB400", "all");
+    expect(all).toHaveLength(1);
+    expect(all[0].p.type).toBe("TXT");
+  });
+
+  it("types a recognized match properly rather than as TXT", () => {
+    const hits = matchLines(lines, "M8", "all");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].p.type).toBe("THD");
+  });
+
+  it("is case-insensitive", () => {
+    expect(matchLines(lines, "m8", "dims")).toHaveLength(1);
+  });
+
+  it("returns no match for a query that is not present", () => {
+    expect(matchLines(lines, "zzzz", "all")).toHaveLength(0);
+  });
+});
+
+describe("textChar", () => {
+  it("caps disp so a long line cannot smear across the PDF columns", () => {
+    const long = "SECTION A-A SCALE 1:2 TYPICAL BOTH SIDES UNLESS OTHERWISE NOTED";
+    const c = textChar(line(long));
+    expect(c.disp!.length).toBeLessThanOrEqual(48);
+    expect(c.raw.length).toBeLessThanOrEqual(48);
+  });
+
+  it("always yields a numeric conf (a non-null Float reaches Prisma)", () => {
+    expect(typeof textChar(line("X", { conf: 0 })).conf).toBe("number");
+    expect(Number.isNaN(textChar(line("X", { conf: 0 })).conf)).toBe(false);
+  });
+});

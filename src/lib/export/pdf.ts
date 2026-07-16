@@ -38,6 +38,13 @@ export async function buildBalloonedDrawingPdf(doc: any, chars: any[], opts: { b
   return Buffer.from(await pdf.save());
 }
 
+// Trim a value to what its column can actually hold. pdf-lib's drawText does
+// not wrap or clip, so an over-long value silently overprints its neighbours.
+function fitCol(s: string, max: number): string {
+  const t = String(s);
+  return t.length <= max ? t : t.slice(0, max - 1) + "…";
+}
+
 // pdf-lib standard fonts are WinAnsi — map GD&T/unicode glyphs to safe text.
 function san(s: string): string {
   s = String(s)
@@ -117,7 +124,10 @@ export async function buildInspectionPdf(doc: any, chars: any[], template: strin
     }
     T((c.n < 10 ? "0" : "") + c.n, cols[0].x, y, mono, 9);
     T(c.type, cols[1].x, y, mono, 8, gray);
-    T(nominal(c), cols[2].x, y, mono, 9);
+    // NOMINAL has 152pt before +TOL, and pdf-lib neither wraps nor clips.
+    // Free-form disp values (GD&T, and TXT from a search) must be trimmed or
+    // they run straight through the remaining columns.
+    T(fitCol(nominal(c), 28), cols[2].x, y, mono, 9);
     T(c.disp ? "" : c.tp ? "+" + c.tp : "", cols[3].x, y, mono, 9);
     T(c.disp ? "" : c.tm ? "-" + c.tm : "", cols[4].x, y, mono, 9);
     T(c.unit || "", cols[5].x, y, mono, 9, gray);

@@ -88,7 +88,6 @@ export const E = React.forwardRef<any, EProps>(function E(
   if (process.env.NODE_ENV !== "production") {
     const conflicts = [...styleMixConflicts(s, h), ...styleMixConflicts(s, f)];
     if (conflicts.length) {
-      // eslint-disable-next-line no-console
       console.warn(
         `[E] shorthand/longhand style mix will trigger a React rerender warning: ${conflicts.join(", ")}. ` +
           `Use the full shorthand in the hover/focus value instead.`,

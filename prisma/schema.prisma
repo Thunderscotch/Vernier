@@ -43,6 +43,7 @@ model Document {
   chars        Characteristic[]
   jobs         Job[]
   exports      ExportRecord[]
+  ocrCache     OcrCache?
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 }
@@ -85,6 +86,23 @@ model Correction {
   corrected        String
   userInitials     String?
   createdAt        DateTime       @default(now())
+}
+
+// Cached OCR result for one document's rendered image. Deliberately a separate
+// table, not a column on Document: Prisma selects every scalar when no `select`
+// is given, so a lines blob on Document would be read and discarded by every
+// bootstrap/documents/uploads query (25-180KB x N docs per app load).
+//
+// `imagePath` is the invalidation key — it records WHICH raster this cache was
+// built from. A re-raster writes a new path, so a stale cache is detectable
+// rather than silently served.
+model OcrCache {
+  documentId String   @id
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  imagePath  String
+  lines      String // JSON: OcrLine[]
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 }
 
 model Job {

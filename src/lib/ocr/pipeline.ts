@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { parseDrawingCallout, type ParsedChar } from "./parse";
 import { toDrawingImage } from "./raster";
 import { ocrLines, type OcrLine } from "./ocr";
+import { putOcrLines } from "./cache";
 
 // The extraction pipeline: LOCATE (rasterize) → READ (OCR) → PARSE (grammar)
 // → BALLOON (number + place). Real work for uploaded drawings; the sample
@@ -30,14 +31,12 @@ export type PlacedCallout = {
   conf: number;
 };
 
-// READ + PARSE + placement for one rendered drawing image, without numbering
-// or persistence. Shared by the upload pipeline and the recheck route.
-export async function recognizePlaced(pngPath: string): Promise<PlacedCallout[]> {
-  const lines: OcrLine[] = await ocrLines(pngPath);
-  const parsed = lines
-    .map((l) => ({ l, p: parseDrawingCallout(l.text) }))
-    .filter((x): x is { l: OcrLine; p: ParsedChar } => !!x.p);
-  return parsed
+// Placement for already-parsed lines. Extracted so the search path can place
+// balloons from CACHED OcrLines without re-OCRing, and without a second copy of
+// this math: search balloons must land pixel-identically to pipeline balloons
+// for the same line.
+export function placeParsed(pairs: { l: OcrLine; p: ParsedChar }[]): PlacedCallout[] {
+  return [...pairs]
     .sort((a, b) => a.l.cy - b.l.cy || a.l.cx - b.l.cx)
     .map((x) => {
       const bw = Math.max(44, Math.round(x.l.w));
@@ -55,6 +54,19 @@ export async function recognizePlaced(pngPath: string): Promise<PlacedCallout[]>
         conf: Math.min(x.p.conf, Math.max(0.5, x.l.conf || x.p.conf)),
       };
     });
+}
+
+// Run the grammar over OCR lines, dropping anything that isn't a callout.
+export function parsePairs(lines: OcrLine[]): { l: OcrLine; p: ParsedChar }[] {
+  return lines
+    .map((l) => ({ l, p: parseDrawingCallout(l.text) }))
+    .filter((x): x is { l: OcrLine; p: ParsedChar } => !!x.p);
+}
+
+// READ + PARSE + placement for one rendered drawing image, without numbering
+// or persistence. Shared by the upload pipeline and the recheck route.
+export async function recognizePlaced(pngPath: string): Promise<PlacedCallout[]> {
+  return placeParsed(parsePairs(await ocrLines(pngPath)));
 }
 
 export async function runPipeline(
@@ -85,9 +97,15 @@ export async function runPipeline(
     const { pngPath, width, height } = await toDrawingImage(opts.filePath, opts.mime || "");
     await setJob(jobId, { stage: 0, pct: 26 });
 
-    // READ + PARSE — OCR the callouts, run the grammar over each line
+    // READ + PARSE — OCR the callouts, run the grammar over each line.
+    // Keep the lines: search reads them from the cache instead of re-OCRing,
+    // so a drawing is OCR'd once, at upload, and every later search is a filter.
     await setJob(jobId, { stage: 1, pct: 46 });
-    const placedRaw = await recognizePlaced(pngPath);
+    const lines = await ocrLines(pngPath);
+    await putOcrLines(documentId, pngPath, lines).catch(() => {
+      /* cache is an optimization: a failed write must not fail the upload */
+    });
+    const placedRaw = placeParsed(parsePairs(lines));
 
     // BALLOON — number in reading order (top→bottom, left→right)
     await setJob(jobId, { stage: 3, pct: 90 });

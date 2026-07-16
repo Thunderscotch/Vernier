@@ -2,6 +2,7 @@
 import { createWorker, PSM } from "tesseract.js";
 import sharp from "sharp";
 import { promises as fs } from "fs";
+import { randomUUID } from "crypto";
 
 export type OcrLine = { text: string; cx: number; cy: number; w: number; h: number; conf: number };
 
@@ -28,7 +29,10 @@ function collect(data: any): Raw[] {
 export async function ocrLines(pngPath: string): Promise<OcrLine[]> {
   const meta = await sharp(pngPath).metadata();
   const H = meta.height || 950;
-  const rotPath = pngPath + ".rot90.png";
+  // Nonce the temp path: it used to be a pure function of pngPath, so two
+  // concurrent OCRs of one drawing raced — the first to finish unlinked the
+  // file the second was still reading.
+  const rotPath = `${pngPath}.${process.pid}.${randomUUID()}.rot90.png`;
   await sharp(pngPath).rotate(90).toFile(rotPath); // 90° clockwise
 
   const worker = await createWorker("eng");
