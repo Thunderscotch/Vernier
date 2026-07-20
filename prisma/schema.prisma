@@ -45,6 +45,7 @@ model Document {
   jobs         Job[]
   exports      ExportRecord[]
   ocrCache     OcrCache?
+  tables       DrawingTable[]
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 }
@@ -104,6 +105,23 @@ model OcrCache {
   lines      String // JSON: OcrLine[]
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+}
+
+// A table detected on a drawing sheet (e.g. a Bill of Materials), extracted
+// as structured data rather than being read and thrown away or misread as
+// loose dimension callouts. Content-anchored detection — see lib/ocr/regions.ts.
+model DrawingTable {
+  id         String   @id @default(cuid())
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  sheet      Int      @default(1)
+  title      String // the table's own detected caption, e.g. "BILL OF MATERIALS"
+  headers    String // JSON string[]
+  rows       String // JSON string[][]
+  bbox       String // JSON {x0,y0,x1,y1} image px
+  createdAt  DateTime @default(now())
+
+  @@unique([documentId, sheet, title])
 }
 
 model Job {

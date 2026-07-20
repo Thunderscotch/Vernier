@@ -5,6 +5,7 @@ import { toDrawingImage, pdfRenderScale } from "./raster";
 import { ocrLines, type OcrLine } from "./ocr";
 import { putOcrLines } from "./cache";
 import { vectorLines, analyzePdf } from "./vector";
+import { detectAndPersistTables, ballooningPairs } from "./tables";
 
 // The extraction pipeline: LOCATE (rasterize) → READ (OCR) → PARSE (grammar)
 // → BALLOON (number + place). Real work for uploaded drawings; the sample
@@ -117,7 +118,12 @@ export async function runPipeline(
     await putOcrLines(documentId, pngPath, lines).catch(() => {
       /* cache is an optimization: a failed write must not fail the upload */
     });
-    const placedRaw = placeParsed(parsePairs(lines));
+    // Title-block fields and BOM/table rows read perfectly (especially via
+    // the vector path) and would otherwise become spurious dimension
+    // balloons — a bare "31.0" in a materials table parses as a valid LIN.
+    // Detected tables are captured as real data (DrawingTable), not discarded.
+    const regions = await detectAndPersistTables(documentId, 1, lines, width, height);
+    const placedRaw = placeParsed(ballooningPairs(parsePairs(lines), regions));
 
     // BALLOON — number in reading order (top→bottom, left→right)
     await setJob(jobId, { stage: 3, pct: 90 });

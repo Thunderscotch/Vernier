@@ -9,7 +9,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const doc = await prisma.document.findUnique({
     where: { id },
-    include: { chars: { orderBy: [{ sheet: "asc" }, { n: "asc" }] } },
+    include: {
+      chars: { orderBy: [{ sheet: "asc" }, { n: "asc" }] },
+      tables: { orderBy: { createdAt: "asc" } },
+    },
   });
   if (!doc) return NextResponse.json({ error: "not found" }, { status: 404 });
   return NextResponse.json({
@@ -27,5 +30,6 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     imageW: doc.imageW ?? null,
     imageH: doc.imageH ?? null,
     chars: doc.chars.map(charToClient),
+    tables: doc.tables.map((t) => ({ title: t.title, headers: JSON.parse(t.headers), rows: JSON.parse(t.rows), bbox: JSON.parse(t.bbox) })),
   });
 }

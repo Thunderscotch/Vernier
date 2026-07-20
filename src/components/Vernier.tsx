@@ -16,6 +16,7 @@ import {
 import { renderModals } from "./parts/Modals";
 import { fold, toSafeRegExp } from "@/lib/ocr/search";
 import { parseDrawingCallout } from "@/lib/ocr/parse";
+import { detectRegions, inAnyRegion } from "@/lib/ocr/regions";
 
 export type Char = {
   id: string;
@@ -105,6 +106,8 @@ type S = {
   themeOv: string | null;
   winW: number;
   panelOpen: boolean;
+  panelTab: "chars" | "materials";
+  tables: { title: string; headers: string[]; rows: string[][]; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
   rechecking: boolean;
   searchOpen: boolean;
   searchQ: string;
@@ -212,6 +215,8 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     themeOv: null,
     winW: 1440,
     panelOpen: false,
+    panelTab: "chars",
+    tables: [],
     rechecking: false,
     searchOpen: false,
     searchQ: "",
@@ -245,6 +250,8 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
           {
             activeDoc: { id: d.id, drgNo: d.drgNo, title: d.title, revision: d.revision, sheets: d.sheets, isSample: !!d.isSample, hasImage: !!d.hasImage, imageW: d.imageW || 1400, imageH: d.imageH || 950 },
             chars: d.chars || [],
+            tables: d.tables || [],
+            panelTab: "chars",
             screen: "workspace",
             sheet: 1,
             selId: null,
@@ -338,6 +345,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       /* storage unavailable */
     }
     this.syncTheme();
+    this.syncWheelListener();
     setTimeout(() => {
       if (this.state.zoom == null) this.zoomFit();
     }, 80);
@@ -347,6 +355,23 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
 
   componentDidUpdate() {
     this.syncTheme();
+    this.syncWheelListener();
+  }
+  // React's synthetic onWheel is attached passively at the document root
+  // (since React 17), so e.preventDefault() inside a JSX onWheel handler is
+  // silently ignored — ctrl+scroll would zoom the whole browser page
+  // alongside the canvas instead of only the canvas. A native, non-passive
+  // listener is the only way to actually suppress that. The canvas wrap div
+  // only exists once a document is open, so re-check on every update rather
+  // than once in componentDidMount (which runs before any drawing is open).
+  wheelEl: HTMLDivElement | null = null;
+  wheelHandler = (e: WheelEvent) => this.onCanvasWheel(e as unknown as React.WheelEvent);
+  syncWheelListener() {
+    const el = this.wrapRef.current;
+    if (el === this.wheelEl) return;
+    if (this.wheelEl) this.wheelEl.removeEventListener("wheel", this.wheelHandler);
+    this.wheelEl = el;
+    if (el) el.addEventListener("wheel", this.wheelHandler, { passive: false });
   }
 
   syncTheme() {
@@ -360,6 +385,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   componentWillUnmount() {
     if (this.keyH) window.removeEventListener("keydown", this.keyH);
     if (this.resizeH) window.removeEventListener("resize", this.resizeH);
+    if (this.wheelEl) this.wheelEl.removeEventListener("wheel", this.wheelHandler);
     clearTimeout(this.toastT);
     clearInterval(this.upT);
   }
@@ -470,6 +496,33 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     const z = Math.max(0.05, Math.min(2, (el.clientWidth - 80) / this.docW()));
     this.setState({ zoom: Math.round(z * 100) / 100 });
   }
+  // Ctrl+scroll zoom on the canvas, anchored to the cursor. Continuous rather
+  // than the toolbar +/- buttons' fixed step table: a trackpad fires many
+  // small wheel deltas per gesture, and snapping each one to a step feels
+  // jumpy. deltaY sign/magnitude both come through Math.exp so it scales
+  // smoothly whether the input is trackpad pixels or mouse-wheel notches.
+  onCanvasWheel(e: React.WheelEvent) {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    const el = this.wrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const z0 = this.zoomV();
+    // The content-space point under the cursor, so it stays under the cursor
+    // after the zoom changes instead of the view re-centering on top-left.
+    const cx = (el.scrollLeft + px) / z0;
+    const cy = (el.scrollTop + py) / z0;
+    const z1 = Math.round(Math.max(0.05, Math.min(2, z0 * Math.exp(-e.deltaY * 0.0018))) * 100) / 100;
+    if (z1 === z0) return;
+    this.setState({ zoom: z1 }, () => {
+      const el2 = this.wrapRef.current;
+      if (!el2) return;
+      el2.scrollLeft = cx * z1 - px;
+      el2.scrollTop = cy * z1 - py;
+    });
+  }
   zoomStep(d: number) {
     const steps = [0.4, 0.5, 0.62, 0.75, 0.9, 1, 1.15, 1.35, 1.6, 2];
     const z = this.zoomV();
@@ -489,11 +542,18 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     });
   }
   scrollCanvasTo(c: Char) {
+    this.scrollCanvasToPoint(c.box[0] + c.box[2] / 2, c.box[1] + c.box[3] / 2);
+  }
+  // The raw-point primitive: used by scrollCanvasTo (a persisted
+  // Characteristic) and by part-mark search (a raw OcrLine hit that has no
+  // Characteristic behind it yet — browsing to a part must not require
+  // committing a balloon just to look).
+  scrollCanvasToPoint(docX: number, docY: number) {
     const el = this.wrapRef.current;
     if (!el) return;
     const z = this.zoomV();
-    const cx = (c.box[0] + c.box[2] / 2) * z + 40,
-      cy = (c.box[1] + c.box[3] / 2) * z + 40;
+    const cx = docX * z + 40,
+      cy = docY * z + 40;
     el.scrollTo({ left: Math.max(0, cx - el.clientWidth / 2), top: Math.max(0, cy - el.clientHeight / 2), behavior: "smooth" });
   }
   scrollTableTo(id: string) {
@@ -745,6 +805,40 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       if (!re.test(fold(l.text))) return false;
       return s.searchScope === "all" || !!parseDrawingCallout(l.text);
     });
+  }
+  // Click a BOM Part Mark cell (MATERIALS tab) → find that part's callout in
+  // the drawing body and centre the canvas on it. Deliberately does NOT
+  // balloon anything: browsing to a part is not a side-effecting action —
+  // that's what the Balloon button is for. Forces scope:"all" because part
+  // marks are alphanumeric ("p373"), which the default "dims" scope rejects
+  // on both client and server.
+  goToPart(mark: string) {
+    const s = this.state;
+    if (!s.ocrLines) {
+      this.setState({ searchOpen: true, searchQ: mark, searchScope: "all" });
+      this.loadOcrLines();
+      // Lines aren't loaded yet — retry once they land, without hammering.
+      const wait = setInterval(() => {
+        if (!this.state.ocrLines) return;
+        clearInterval(wait);
+        this.goToPart(mark);
+      }, 300);
+      return;
+    }
+    this.setState({ searchOpen: true, searchQ: mark, searchScope: "all" });
+    const re = toSafeRegExp(mark);
+    if (!re) return;
+    // Same regions the server excludes from ballooning: a part mark's own
+    // BOM cell must never be the thing we jump to — only its callout in the
+    // drawing body counts as "found."
+    const ad = s.activeDoc;
+    const regions = detectRegions(s.ocrLines, (ad?.imageW || 1400), (ad?.imageH || 950));
+    const hit = s.ocrLines.find((l) => re.test(fold(l.text)) && !inAnyRegion(l, regions));
+    if (!hit) {
+      this.toast("NOT FOUND ON THE DRAWING");
+      return;
+    }
+    this.scrollCanvasToPoint(hit.cx, hit.cy);
   }
   runSearch() {
     if (this.state.rechecking) return;
@@ -1462,6 +1556,39 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       upLocked: s.upPhase === "review" || s.upPhase === "analyzing",
     };
   }
+  // MATERIALS tab bindings (detected tables). Split out of renderVals.
+  materialsVals(): any {
+    const s = this.state;
+    return {
+      panelTab: s.panelTab,
+      setPanelTab: {
+        chars: () => this.setState({ panelTab: "chars" }),
+        materials: () => this.setState({ panelTab: "materials" }),
+      },
+      tableCount: s.tables.length,
+      tables: s.tables.map((t) => {
+        const isBom = /BILL|MATERIAL/i.test(t.title);
+        return {
+          title: t.title,
+          headers: t.headers,
+          rows: t.rows.map((row) =>
+            row.map((cell, ci) => ({
+              text: cell,
+              // Only a BOM-style table's first column is a part mark; a
+              // generic summary table's first column is just a row number.
+              clickable: isBom && ci === 0 && !!cell.trim(),
+              go: () => {
+                // Real column output is coarse ("1 m314") — pull the
+                // alphanumeric mark out rather than searching the whole cell.
+                const m = cell.match(/[A-Za-z]+\d+/);
+                this.goToPart(m ? m[0] : cell.trim());
+              },
+            })),
+          ),
+        };
+      }),
+    };
+  }
   // Find-bar bindings. Split out of renderVals to keep that method readable.
   searchVals(): any {
     const s = this.state;
@@ -1768,6 +1895,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       recheckMissed: () => this.recheck("missed"),
       recheckFull: () => this.recheck("full"),
       ...this.searchVals(),
+      ...this.materialsVals(),
       workDrg: ad?.drgNo || "SPW-2214-A",
       // State-preserving return to the open drawing (rail no longer has Workspace).
       // Explicit binding — gating on workDrg would show a bogus back button (it

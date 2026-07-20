@@ -177,8 +177,8 @@ export function renderWorkspace(v: any) {
             <span style={sx("flex:1 1 auto;min-width:0;color:var(--ink4);letter-spacing:0.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>J/K NAV · N NEXT ⚠ · V VERIFY · F FIND · B BALLOON (DRAG) · DEL REMOVE · R RENUMBER · ⌘Z UNDO</span>
             <div style={{ width: "1px", height: "16px", background: "var(--divider)", flex: "0 0 auto" }} />
             <div style={sx("display:flex;align-items:center;gap:2px;flex:0 0 auto")}>
-              <E as="button" onClick={v.zoomOut} s="border:none;background:transparent;cursor:pointer;color:var(--ink2);font-size:14px;padding:2px 7px;border-radius:4px" h="background:var(--wash);color:var(--ink)">−</E>
-              <span style={{ minWidth: "38px", textAlign: "center" }}>{v.zoomPct}</span>
+              <E as="button" onClick={v.zoomOut} title="Zoom out (⌃ + scroll)" s="border:none;background:transparent;cursor:pointer;color:var(--ink2);font-size:14px;padding:2px 7px;border-radius:4px" h="background:var(--wash);color:var(--ink)">−</E>
+              <span style={{ minWidth: "38px", textAlign: "center" }} title="⌃ + scroll to zoom">{v.zoomPct}</span>
               <E as="button" onClick={v.zoomIn} s="border:none;background:transparent;cursor:pointer;color:var(--ink2);font-size:14px;padding:2px 7px;border-radius:4px" h="background:var(--wash);color:var(--ink)">+</E>
               <E as="button" onClick={v.zoomFitBtn} title="Fit to window" s="border:none;background:transparent;cursor:pointer;color:var(--ink2);font-size:12px;padding:2px 7px;border-radius:4px" h="background:var(--wash);color:var(--ink)">⊡</E>
             </div>
@@ -188,32 +188,82 @@ export function renderWorkspace(v: any) {
         {/* characteristics panel — slide-in drawer on narrow screens */}
         {narrow && v.panelOpen && <div onClick={v.closePanel} style={{ position: "absolute", inset: 0, background: "rgba(16,22,27,0.28)", zIndex: 39 }} />}
         <div className={narrow ? "vn-drawer" : undefined} style={panelStyle}>
-          <div style={sx("display:flex;align-items:center;gap:8px;padding:11px 12px 8px 14px")}>
-            <span style={sx("font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px;color:var(--ink2)")}>CHARACTERISTICS</span>
-            <span style={sx("font:600 11px 'IBM Plex Mono',monospace;color:var(--ink)")}>{v.cAll}</span>
-            <E as="button" onClick={v.toggleSort} title="Sort by confidence — burn down review fastest" s="margin-left:auto;border:1px solid var(--alloy);border-radius:4px;cursor:pointer;font:600 9.5px 'IBM Plex Mono',monospace;padding:3.5px 7px" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: v.sortBg, color: v.sortC }}>CONF ↑</E>
-            <E as="button" onClick={v.toggleCompact} title="Toggle compact rows" s="border:1px solid var(--alloy);border-radius:4px;cursor:pointer;font:600 9.5px 'IBM Plex Mono',monospace;padding:3.5px 7px" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: v.compactBg, color: v.compactC }}>≣</E>
+          {/* tab strip — MATERIALS only shown once a table is actually
+              detected on this drawing; most drawings won't have one */}
+          <div style={sx("display:flex;align-items:center;gap:14px;padding:11px 12px 0 14px;border-bottom:1px solid var(--hairline)")}>
+            <E as="button" onClick={v.setPanelTab.chars} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: v.panelTab === "chars" ? "var(--ink)" : "var(--ink3)", borderBottom: v.panelTab === "chars" ? "2px solid var(--ink)" : "2px solid transparent" }}>
+              CHARACTERISTICS <span style={{ color: "var(--ink)" }}>{v.cAll}</span>
+            </E>
+            {v.tableCount > 0 && (
+              <E as="button" onClick={v.setPanelTab.materials} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: v.panelTab === "materials" ? "var(--ink)" : "var(--ink3)", borderBottom: v.panelTab === "materials" ? "2px solid var(--ink)" : "2px solid transparent" }}>
+                MATERIALS <span style={{ color: "var(--ink)" }}>{v.tableCount}</span>
+              </E>
+            )}
           </div>
 
-          <div style={sx("display:flex;gap:5px;padding:0 12px 9px 14px;flex-wrap:wrap")}>
-            {(["all", "needs", "edited", "verified"] as const).map((f) => (
-              <button key={f} onClick={v.setFilter[f]} style={{ border: "none", borderRadius: "11px", cursor: "pointer", font: "600 10px 'IBM Plex Mono',monospace", padding: "4px 9px", background: v.chipBg[f], color: v.chipC[f] }}>
-                {f === "all" ? `ALL ${v.cAll}` : f === "needs" ? `NEEDS REVIEW ${v.cNeeds}` : f === "edited" ? `EDITED ${v.cEdited}` : `VERIFIED ${v.cVerified}`}
-              </button>
-            ))}
-          </div>
+          {v.panelTab === "materials" ? (
+            <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:16px")}>
+              {v.tables.map((t: any, ti: number) => (
+                <div key={ti} style={sx("border:1px solid var(--alloy);border-radius:6px;overflow:hidden")}>
+                  <div style={sx("font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.6px;color:var(--ink2);background:var(--wash);padding:7px 10px;border-bottom:1px solid var(--alloy)")}>{t.title}</div>
+                  <div style={sx("overflow-x:auto")}>
+                    <table style={{ borderCollapse: "collapse", width: "100%", minWidth: "max-content" }}>
+                      <thead>
+                        <tr>
+                          {t.headers.map((h: string, hi: number) => (
+                            <th key={hi} style={sx("font:600 8.5px 'IBM Plex Mono',monospace;letter-spacing:0.4px;color:var(--ink3);text-align:left;padding:6px 10px;white-space:nowrap;border-bottom:1px solid var(--hairline)")}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {t.rows.map((row: any[], ri: number) => (
+                          <tr key={ri}>
+                            {row.map((cell: any, ci: number) => (
+                              <td
+                                key={ci}
+                                onClick={cell.clickable ? cell.go : undefined}
+                                title={cell.clickable ? `Find ${cell.text} on the drawing` : undefined}
+                                style={{
+                                  ...sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink);padding:6px 10px;white-space:nowrap;border-bottom:1px solid var(--hairline)"),
+                                  cursor: cell.clickable ? "pointer" : "default",
+                                  color: cell.clickable ? "#2456A6" : "var(--ink)",
+                                  textDecoration: cell.clickable ? "underline" : "none",
+                                }}
+                              >
+                                {cell.text || "—"}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div style={sx("display:flex;gap:5px;padding:9px 12px 9px 14px;flex-wrap:wrap")}>
+                {(["all", "needs", "edited", "verified"] as const).map((f) => (
+                  <button key={f} onClick={v.setFilter[f]} style={{ border: "none", borderRadius: "11px", cursor: "pointer", font: "600 10px 'IBM Plex Mono',monospace", padding: "4px 9px", background: v.chipBg[f], color: v.chipC[f] }}>
+                    {f === "all" ? `ALL ${v.cAll}` : f === "needs" ? `NEEDS REVIEW ${v.cNeeds}` : f === "edited" ? `EDITED ${v.cEdited}` : `VERIFIED ${v.cVerified}`}
+                  </button>
+                ))}
+                <E as="button" onClick={v.toggleSort} title="Sort by confidence — burn down review fastest" s="margin-left:auto;border:1px solid var(--alloy);border-radius:4px;cursor:pointer;font:600 9.5px 'IBM Plex Mono',monospace;padding:3.5px 7px" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: v.sortBg, color: v.sortC }}>CONF ↑</E>
+                <E as="button" onClick={v.toggleCompact} title="Toggle compact rows" s="border:1px solid var(--alloy);border-radius:4px;cursor:pointer;font:600 9.5px 'IBM Plex Mono',monospace;padding:3.5px 7px" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: v.compactBg, color: v.compactC }}>≣</E>
+              </div>
 
-          <div style={sx("display:grid;grid-template-columns:34px 40px 1fr 50px 26px 24px;padding:0 8px 5px 14px;border-bottom:1px solid var(--alloy);font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3)")}>
-            <span>#</span>
-            <span>TYPE</span>
-            <span>VALUE</span>
-            <span>CONF</span>
-            <span>ST</span>
-            <span></span>
-          </div>
+              <div style={sx("display:grid;grid-template-columns:34px 40px 1fr 50px 26px 24px;padding:0 8px 5px 14px;border-bottom:1px solid var(--alloy);font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3)")}>
+                <span>#</span>
+                <span>TYPE</span>
+                <span>VALUE</span>
+                <span>CONF</span>
+                <span>ST</span>
+                <span></span>
+              </div>
 
-          <E as="div" ref={v.listRef} tabIndex={0} s="flex:1;min-height:0;overflow-y:auto;outline:none" f="box-shadow:inset 0 0 0 2px #2456A6">
-            {v.rows.map((r: any) => (
+              <E as="div" ref={v.listRef} tabIndex={0} s="flex:1;min-height:0;overflow-y:auto;outline:none" f="box-shadow:inset 0 0 0 2px #2456A6">
+                {v.rows.map((r: any) => (
               <div key={r.id} style={{ borderBottom: "1px solid var(--hairline)" }}>
                 <div
                   className="vn-hover"
@@ -266,26 +316,30 @@ export function renderWorkspace(v: any) {
                 )}
               </div>
             ))}
-          </E>
+              </E>
+            </>
+          )}
 
-          <div style={sx("flex:0 0 auto;border-top:1px solid var(--alloy);padding:10px 14px 12px 14px;display:flex;flex-direction:column;gap:8px")}>
-            <div style={sx("display:flex;justify-content:space-between;align-items:baseline")}>
-              <span style={sx("font:600 11px 'IBM Plex Mono',monospace;color:var(--ink2)")}>{v.vDone}/{v.vTotal} VERIFIED</span>
-              <span style={{ ...sx("font:500 10px 'IBM Plex Mono',monospace"), color: v.needsLabelC }}>{v.needsLabel}</span>
+          {v.panelTab === "chars" && (
+            <div style={sx("flex:0 0 auto;border-top:1px solid var(--alloy);padding:10px 14px 12px 14px;display:flex;flex-direction:column;gap:8px")}>
+              <div style={sx("display:flex;justify-content:space-between;align-items:baseline")}>
+                <span style={sx("font:600 11px 'IBM Plex Mono',monospace;color:var(--ink2)")}>{v.vDone}/{v.vTotal} VERIFIED</span>
+                <span style={{ ...sx("font:500 10px 'IBM Plex Mono',monospace"), color: v.needsLabelC }}>{v.needsLabel}</span>
+              </div>
+              <div style={sx("height:3px;background:var(--track);border-radius:2px")}>
+                <div style={{ height: "3px", borderRadius: "2px", background: "#1E8A5A", width: v.vPct + "%" }} />
+              </div>
+              {v.notAllDone && (
+                <E as="button" onClick={v.verifyAll} s="width:100%;box-sizing:border-box;font:600 13px 'Instrument Sans',sans-serif;padding:9px 12px;border-radius:6px;cursor:pointer" f="outline:2px solid var(--blue);outline-offset:1px" style={{ border: v.vaBorder, background: v.vaBg, color: v.vaC }}>{v.verifyLabel}</E>
+              )}
+              {v.allDone && (
+                <>
+                  <div style={sx("font:500 11.5px 'IBM Plex Mono',monospace;color:var(--pass)")}>ALL {v.vTotal} VERIFIED — EXPORT IS READY.</div>
+                  <E as="button" onClick={v.nav.exports} s="width:100%;box-sizing:border-box;border:none;background:#F25C05;color:#FFFFFF;font:600 13px 'Instrument Sans',sans-serif;padding:9px 12px;border-radius:6px;cursor:pointer" h="background:#D94F00" f="outline:2px solid var(--blue);outline-offset:1px">Export ⌘E</E>
+                </>
+              )}
             </div>
-            <div style={sx("height:3px;background:var(--track);border-radius:2px")}>
-              <div style={{ height: "3px", borderRadius: "2px", background: "#1E8A5A", width: v.vPct + "%" }} />
-            </div>
-            {v.notAllDone && (
-              <E as="button" onClick={v.verifyAll} s="width:100%;box-sizing:border-box;font:600 13px 'Instrument Sans',sans-serif;padding:9px 12px;border-radius:6px;cursor:pointer" f="outline:2px solid var(--blue);outline-offset:1px" style={{ border: v.vaBorder, background: v.vaBg, color: v.vaC }}>{v.verifyLabel}</E>
-            )}
-            {v.allDone && (
-              <>
-                <div style={sx("font:500 11.5px 'IBM Plex Mono',monospace;color:var(--pass)")}>ALL {v.vTotal} VERIFIED — EXPORT IS READY.</div>
-                <E as="button" onClick={v.nav.exports} s="width:100%;box-sizing:border-box;border:none;background:#F25C05;color:#FFFFFF;font:600 13px 'Instrument Sans',sans-serif;padding:9px 12px;border-radius:6px;cursor:pointer" h="background:#D94F00" f="outline:2px solid var(--blue);outline-offset:1px">Export ⌘E</E>
-              </>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>

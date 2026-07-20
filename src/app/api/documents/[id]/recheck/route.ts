@@ -5,6 +5,7 @@ import { charToClient } from "@/lib/serialize";
 import { placeParsed, parsePairs, type PlacedCallout } from "@/lib/ocr/pipeline";
 import { getOcrLines } from "@/lib/ocr/cache";
 import { matchLines } from "@/lib/ocr/search";
+import { detectAndPersistTables, ballooningPairs } from "@/lib/ocr/tables";
 import { rateLimit, clientKey } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -49,12 +50,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   let matched = 0;
   try {
     const lines = await getOcrLines(doc.id, doc.imagePath);
+    // Same exclusion, every mode: a title-block field or BOM/table row must
+    // never become a balloon regardless of which path produced the match —
+    // missed/full via the grammar, or search via a user query. Without this
+    // applied uniformly here too, clicking "Re-recognize" would silently
+    // reintroduce the exact spurious callouts the grammar path excludes.
+    const regions = await detectAndPersistTables(doc.id, 1, lines, doc.imageW || 1400, doc.imageH || 950);
     if (mode === "search") {
       const hits = matchLines(lines, query!, scope);
-      matched = hits.length;
-      placed = placeParsed(hits);
+      matched = hits.length; // raw match count — reported honestly even if some are excluded below
+      placed = placeParsed(ballooningPairs(hits, regions));
     } else {
-      placed = placeParsed(parsePairs(lines));
+      placed = placeParsed(ballooningPairs(parsePairs(lines), regions));
       matched = placed.length;
     }
   } catch (e) {
