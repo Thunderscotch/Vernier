@@ -990,6 +990,14 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     this.setState({ selId: null, multi: [] });
   }
   balDown(c: Char, e: React.MouseEvent) {
+    // Per-balloon drag/select is select-tool behavior only. Every other tool
+    // (lasso, measure, add, pan) needs its own canvas-level drag to start from
+    // this same point — including when the drag begins on top of a balloon,
+    // which is the natural way to start a lasso around a cluster. Without this
+    // gate, stopPropagation() below silently swallowed the mousedown before it
+    // ever reached the <svg>'s onSvgDown, so lasso (and pan/measure/add) did
+    // nothing whenever the drag started on a balloon.
+    if (this.state.tool !== "select") return;
     e.stopPropagation();
     e.preventDefault();
     const start = this.svgPt(e);
