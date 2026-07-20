@@ -61,20 +61,28 @@ export function fold(input: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 
+// Each `*` compiles to an independent `[\s\S]*`. That alone is not the danger —
+// a single `.*` is linear — but CHAINING several of them ("A*A*A*...ZZZ" against
+// a haystack full of A's) is the textbook multi-wildcard ReDoS shape and blows up
+// exponentially with no group or backreference involved. So escaping metachars
+// is not sufficient by itself; the wildcard *count* has to be bounded too.
+const MAX_WILDCARDS = 3;
+
 /**
  * Compile a user query to a safe RegExp.
  *
  * Every metacharacter is escaped, then only `*` and `?` are translated back into
- * wildcards. The user cannot introduce a quantifier, a group, or a backreference,
- * so catastrophic backtracking (ReDoS) is unreachable by construction. That is
- * why raw regex input is deliberately not offered: a spinning regex is
- * synchronous and would wedge this single-threaded server for every user, and no
- * timeout can preempt it.
+ * wildcards, and the query is rejected outright if it asks for more than
+ * MAX_WILDCARDS of them (see comment above). That is why raw regex input is
+ * deliberately not offered: a spinning regex is synchronous and would wedge this
+ * single-threaded server for every user, and no timeout can preempt it.
  */
 export function toSafeRegExp(query: string): RegExp | null {
   const q = fold(query);
   if (!q) return null;
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wildcardCount = (escaped.match(/\\\*/g) || []).length;
+  if (wildcardCount > MAX_WILDCARDS) return null;
   const pattern = escaped.replace(/\\\*/g, "[\\s\\S]*").replace(/\\\?/g, "[\\s\\S]");
   try {
     return new RegExp(pattern);

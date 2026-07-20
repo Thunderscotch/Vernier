@@ -149,9 +149,21 @@ describe("findTableRegions", () => {
 
   it("rejects a coincidental 3-keyword row with no real column spacing", () => {
     // "TOTAL", "SIZE", "NO." could appear in a notes strip, unevenly spaced —
-    // must not be mistaken for a table header.
+    // must not be mistaken for a table header. No caption anywhere in this
+    // fixture, so this only proves "no caption -> no table" (findTableRegions
+    // bails before ever reaching looksLikeHeaderRow's spacing check) — see
+    // the next test for the case that actually exercises that check.
     const notes = [line("TOTAL", 100, 500), line("SIZE", 340, 502), line("NO.", 900, 498)];
     expect(findTableRegions(notes)).toEqual([]);
+  });
+
+  it("rejects an unevenly-spaced pseudo-header even right below a real caption", () => {
+    // A caption is present (so the scan doesn't bail early like the test
+    // above), but the row underneath it is prose that happens to contain 3
+    // header keywords with wildly uneven spacing — not a real column grid.
+    const caption = line("PARTS LIST", 500, 500);
+    const prose = [line("TOTAL", 100, 520), line("SIZE", 120, 522), line("NO.", 900, 518)];
+    expect(findTableRegions([caption, ...prose])).toEqual([]);
   });
 });
 

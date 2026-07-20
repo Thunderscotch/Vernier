@@ -30,3 +30,9 @@ export async function saveExport(name: string, buf: Buffer): Promise<string> {
 export async function readFileBuf(p: string): Promise<Buffer> {
   return fs.readFile(p);
 }
+
+// Best-effort cleanup (e.g. cancelling an abandoned upload) — the DB row is
+// the source of truth, so a leftover file here is a disk leak, not a bug.
+export async function deleteFile(p: string): Promise<void> {
+  await fs.unlink(p).catch(() => {});
+}

@@ -22,8 +22,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   // Claim the document atomically. A check-then-act guard would let two
   // concurrent POSTs both pass and run the pipeline twice — and runPipeline
   // only ever createMany's, so every characteristic would duplicate.
+  // "fail" is claimable too — a failed extraction (e.g. a transient render
+  // error) produced zero characteristics, so retrying it can never duplicate
+  // anything, and without this a failed document could never be tried again.
   const claimed = await prisma.document.updateMany({
-    where: { id, status: "queue" },
+    where: { id, status: { in: ["queue", "fail"] } },
     data: { status: "proc", statusText: "PROCESSING" },
   });
   if (claimed.count === 0) {

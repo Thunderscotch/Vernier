@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { charToClient } from "@/lib/serialize";
+import { deleteFile } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
@@ -32,4 +33,21 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     chars: doc.chars.map(charToClient),
     tables: doc.tables.map((t) => ({ title: t.title, headers: JSON.parse(t.headers), rows: JSON.parse(t.rows), bbox: JSON.parse(t.bbox) })),
   });
+}
+
+// Cancel an abandoned upload. Deliberately narrow: only a "queue" shell
+// (analyzed, method never chosen) or a "fail" row (extraction that never
+// produced anything) can be removed this way — a document with real
+// characteristics must go through actual review, not a stray dialog-close.
+export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const doc = await prisma.document.findUnique({ where: { id } });
+  if (!doc) return NextResponse.json({ ok: true }); // already gone
+  if (doc.status !== "queue" && doc.status !== "fail") {
+    return NextResponse.json({ error: "cannot cancel a document that has been extracted" }, { status: 400 });
+  }
+  await prisma.document.delete({ where: { id } }).catch(() => {});
+  if (doc.srcPath) await deleteFile(doc.srcPath);
+  if (doc.imagePath) await deleteFile(doc.imagePath);
+  return NextResponse.json({ ok: true });
 }

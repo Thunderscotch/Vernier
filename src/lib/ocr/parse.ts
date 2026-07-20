@@ -64,7 +64,7 @@ export function parseCharacteristic(raw: string): ParsedChar | null {
   if (m) return { type: "ANG", nom: m[1], sym: m[2] ? "±" : "none", tp: m[2], tm: m[2], suf: "°", unit: "deg", raw: s, conf: 0.9 };
 
   // Linear / diameter with optional count, diameter mark, tolerance, fit, B.C.
-  const isDia = /Ø|⌀|⌀/.test(s);
+  const isDia = /Ø|⌀|φ|Φ/.test(s);
   let core = s;
   let pre = "";
   const countM = core.match(new RegExp(`^(\\d+)\\s*[×x]\\s*`));
@@ -74,7 +74,7 @@ export function parseCharacteristic(raw: string): ParsedChar | null {
   }
   if (isDia) {
     pre += "Ø";
-    core = core.replace(/Ø|⌀/g, "").trim();
+    core = core.replace(/Ø|⌀|φ|Φ/g, "").trim();
   }
 
   const nom = (core.match(new RegExp(`(${NUM})`)) || [])[1];

@@ -15,7 +15,14 @@ export type Regions = { title: Bbox | null; tables: DetectedTable[] };
 const TITLE_KEYWORDS = /^(SCALE|DRAWN|CHECKED|DATE|REV\.?|REVISION|APPROVED|DRG|DWG|TITLE|SHEET|PROJECT|CLIENT|DESIGNED)/i;
 const TABLE_HEADER_KEYWORDS = /^(BILL|SUMMARY|MARK|PROFILE|DESCRIPTION|QTY|QUANTITY|TOTAL|WT\.?|WEIGHT|SR\.?|NO\.?|MATERIAL|SIZE|LENGTH)$/i;
 const MIN_TITLE_HITS = 3;
-const MIN_HEADER_HITS = 3;
+// This used to be 3 (matching the old "scan the whole page for a header
+// shape" design, where a low floor risked false-positiving on an unrelated
+// schedule). Now that looksLikeHeaderRow is only ever evaluated inside a
+// caption-anchored window (see TABLE_CAPTION below), that risk is gone — but
+// a real 2-column table (e.g. "QTY"/"DESCRIPTION") could never reach 3 hits
+// and would silently never be detected, leaving its rows unexcluded from
+// ballooning. 2 is the real floor for "this is a grid, not prose."
+const MIN_HEADER_HITS = 2;
 // A title block or table swallowing most of the sheet means the detector
 // coincidentally fired on scattered dimension text, not a real cluster.
 const MAX_REGION_AREA_FRACTION = 0.35;
@@ -184,7 +191,11 @@ export function findTableRegions(lines: OcrLine[]): DetectedTable[] {
     // row: verified on real data, a genuine first data row can sit nearly as
     // close to the header as a continuation row would. A continuation is
     // text-only sub-labels ("Qty." "in" "Kgs"); a data row has bare numbers.
-    const looksLikeData = (row: OcrLine[]) => row.some((l) => /^\d+(\.\d+)?$/.test(l.text.trim()));
+    // A bare-digit cell ("1", "31.0") is the obvious signal, but a real first
+    // data row's numeric cells often carry a suffix or symbol too ("2 EA",
+    // "Ø20") — requiring the WHOLE cell to be nothing but digits missed those
+    // and let a genuine data row get absorbed as a header continuation.
+    const looksLikeData = (row: OcrLine[]) => row.some((l) => /\d/.test(l.text.trim()));
     if (j < rows.length) {
       const nextNear = rows[j].filter(nearCaption);
       if (nextNear.length && !looksLikeHeaderRow(nextNear) && !looksLikeData(nextNear) && rows[j][0].cy - rows[i][0].cy < 24) {

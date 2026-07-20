@@ -239,6 +239,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     return this.state.activeDoc?.imageH || 950;
   }
   openDocument(id: string) {
+    // A cold OCR job or a goToPart retry can still be in flight for whatever
+    // document was open before. Without clearing them here, the poll's
+    // completion callback later writes ITS document's ocrLines into the
+    // state of whatever document the user has since switched to.
+    clearInterval(this.ocrT);
+    clearInterval(this.goToPartT);
     this.apiGet(`/api/documents/${id}`)
       .then((d) => {
         if (!d || !d.id) {
@@ -263,6 +269,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
             // Search state belongs to the drawing, not the session.
             searchOpen: false,
             searchQ: "",
+            searchScope: "dims",
             searchOnly: false,
             ocrLines: null,
             ocrWarming: false,
@@ -281,9 +288,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   }
 
   ocrT?: any;
+  goToPartT?: any;
   resizeH?: () => void;
   upJob?: string;
-  upSample?: boolean;
   upDoc?: string;
   liveDocId?: string;
 
@@ -388,6 +395,8 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     if (this.wheelEl) this.wheelEl.removeEventListener("wheel", this.wheelHandler);
     clearTimeout(this.toastT);
     clearInterval(this.upT);
+    clearInterval(this.ocrT);
+    clearInterval(this.goToPartT);
   }
 
   // ---- helpers ---------------------------------------------------------
@@ -759,6 +768,11 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     fetch(`/api/documents/${id}/ocr`)
       .then((r) => (r.ok || r.status === 202 ? r.json() : Promise.reject(r)))
       .then((d) => {
+        // The user may have switched documents while this request was in
+        // flight — clearing the poll interval on openDocument doesn't stop a
+        // fetch already dispatched. Without this check, a stale response
+        // writes the WRONG document's OCR lines into the current state.
+        if ((this.state.activeDoc?.id || this.liveDocId) !== id) return;
         if (d.ready && Array.isArray(d.lines)) {
           this.setState({ ocrLines: d.lines, ocrWarming: false });
         } else if (d.jobId) {
@@ -768,21 +782,31 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         }
       })
       .catch(() => {
+        if ((this.state.activeDoc?.id || this.liveDocId) !== id) return;
         this.setState({ ocrWarming: false });
         this.toast("COULD NOT READ THE SHEET");
       });
   }
   pollOcrJob(jobId: string, docId: string) {
     clearInterval(this.ocrT);
+    const stale = () => (this.state.activeDoc?.id || this.liveDocId) !== docId;
     this.ocrT = setInterval(() => {
+      if (stale()) {
+        clearInterval(this.ocrT);
+        return;
+      }
       fetch(`/api/jobs/${jobId}`)
         .then((r) => r.json())
         .then((j) => {
+          if (stale()) return;
           if (j.status === "done") {
             clearInterval(this.ocrT);
             fetch(`/api/documents/${docId}/ocr`)
               .then((r) => r.json())
-              .then((d) => this.setState({ ocrLines: Array.isArray(d.lines) ? d.lines : [], ocrWarming: false }));
+              .then((d) => {
+                if (stale()) return;
+                this.setState({ ocrLines: Array.isArray(d.lines) ? d.lines : [], ocrWarming: false });
+              });
           } else if (j.status === "failed") {
             clearInterval(this.ocrT);
             this.setState({ ocrWarming: false });
@@ -790,6 +814,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
           }
         })
         .catch(() => {
+          if (stale()) return;
           clearInterval(this.ocrT);
           this.setState({ ocrWarming: false });
         });
@@ -814,13 +839,23 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   // on both client and server.
   goToPart(mark: string) {
     const s = this.state;
+    const docId = s.activeDoc?.id || this.liveDocId;
+    // Tracked on `this`, not a bare local — a bare setInterval can neither be
+    // cleared on unmount/document-switch nor deduped, so clicking a second
+    // part while the first is still waiting would stack a second poller
+    // forever, and a poller left running after switching documents would
+    // eventually fire goToPart() against a document that's no longer open.
+    clearInterval(this.goToPartT);
     if (!s.ocrLines) {
       this.setState({ searchOpen: true, searchQ: mark, searchScope: "all" });
       this.loadOcrLines();
-      // Lines aren't loaded yet — retry once they land, without hammering.
-      const wait = setInterval(() => {
+      this.goToPartT = setInterval(() => {
+        if ((this.state.activeDoc?.id || this.liveDocId) !== docId) {
+          clearInterval(this.goToPartT);
+          return;
+        }
         if (!this.state.ocrLines) return;
-        clearInterval(wait);
+        clearInterval(this.goToPartT);
         this.goToPart(mark);
       }, 300);
       return;
@@ -941,7 +976,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       return;
     }
     if (s.upOpen) {
-      if (k === "Escape") this.closeUpload();
+      if (k === "Escape") this.cancelUpload();
       return;
     }
     if (s.screen === "workspace") {
@@ -1335,6 +1370,17 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     clearInterval(this.upT);
     this.setState({ upOpen: false });
   }
+  // The ✕ and Cancel buttons used to call closeUpload() alone, which is
+  // purely client-side — the queued (or failed) document row this dialog's
+  // own analyze step created stayed on the server forever, listed but with
+  // no way back in. The server-side DELETE only actually removes a "queue"
+  // or "fail" row, so calling it here for any other phase (running/done) is
+  // a harmless no-op, not a risk of deleting real extracted data.
+  cancelUpload() {
+    const id = this.upDoc;
+    this.closeUpload();
+    if (id) fetch(`/api/documents/${id}`, { method: "DELETE" }).catch(() => {});
+  }
   setUpFiles(names: string[]) {
     // No path guess here any more: the filename told us nothing true. The
     // analyze step counts the PDF's actual text and reports the real verdict.
@@ -1352,7 +1398,6 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         // The sample path has no file to analyze — it starts immediately.
         if (d.jobId) {
           this.upJob = d.jobId;
-          this.upSample = !!d.sample;
           this.upDoc = d.documentId;
           this.setState({ upPhase: "running" });
           this.pollJob();
@@ -1360,7 +1405,6 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         }
         if (!d.documentId) throw new Error("no document");
         this.upDoc = d.documentId;
-        this.upSample = false;
         // Analyzed: show what we found and let the user confirm the method.
         this.setState({ upPhase: "review", upAnalysis: d, upMethod: d.recommended === "ocr" ? "ocr" : "vector" });
       })
@@ -1485,8 +1529,21 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         pillBg: (pill[d.st] || pill.queue)[0],
         pillC: (pill[d.st] || pill.queue)[1],
         open: () => {
-          if (d.id) this.openDocument(d.id);
-          else this.setState({ screen: "workspace" });
+          if (!d.id) {
+            this.setState({ screen: "workspace" });
+            return;
+          }
+          // A "queue"/"fail" row has no image and no characteristics — opening
+          // it used to land on a silently blank workspace with zero way back.
+          if (d.st === "queue") {
+            this.toast("FINISH CHOOSING A METHOD FOR THIS UPLOAD, OR REMOVE IT FROM THE UPLOAD DIALOG");
+            return;
+          }
+          if (d.st === "fail") {
+            this.toast("EXTRACTION FAILED FOR THIS DRAWING — RE-UPLOAD TO TRY AGAIN");
+            return;
+          }
+          this.openDocument(d.id);
         },
       }),
     );
@@ -1551,9 +1608,10 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       confirmOcrItems: String(items),
       closeConfirmOcr: () => this.setState({ confirmOcr: false }),
       overrideOcr: () => this.startExtract(),
-      // A queued shell exists on the server the moment we analyze, so an
-      // accidental backdrop click must not silently abandon it.
-      upLocked: s.upPhase === "review" || s.upPhase === "analyzing",
+      // A queued shell exists on the server the moment we analyze, and a real
+      // extraction job is running once the method is confirmed — an
+      // accidental backdrop click must not silently abandon either.
+      upLocked: s.upPhase === "review" || s.upPhase === "analyzing" || s.upPhase === "running",
     };
   }
   // MATERIALS tab bindings (detected tables). Split out of renderVals.
@@ -1967,6 +2025,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       pItems,
       upOpen: s.upOpen,
       closeUpload: () => this.closeUpload(),
+      cancelUpload: () => this.cancelUpload(),
       openUpload: () => this.openUpload(),
       upEmpty: s.upPhase === "empty",
       // The staged progress bar belongs to the pipeline only. Analyzing,

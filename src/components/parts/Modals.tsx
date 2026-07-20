@@ -26,14 +26,14 @@ export function renderModals(v: any) {
 
       {/* upload modal */}
       {v.upOpen && (
-        <div onClick={v.upLocked ? v.stopClick : v.closeUpload} style={sx("position:fixed;inset:0;background:rgba(16,22,27,0.38);z-index:70;display:flex;align-items:center;justify-content:center;padding:24px;overflow-y:auto;animation:fadeIn 0.15s ease")}>
+        <div onClick={v.upLocked ? v.stopClick : v.cancelUpload} style={sx("position:fixed;inset:0;background:rgba(16,22,27,0.38);z-index:70;display:flex;align-items:center;justify-content:center;padding:24px;overflow-y:auto;animation:fadeIn 0.15s ease")}>
           {/* max-height + inner scroll: a 50-page grid used to grow the modal
               past the viewport with no way to reach the confirm button */}
           <div onClick={v.stopClick} role="dialog" aria-modal="true" aria-label="Upload drawings" style={sx("width:640px;max-width:90vw;max-height:min(78vh,760px);display:flex;flex-direction:column;background:var(--panel);border-radius:10px;box-shadow:0 18px 50px rgba(16,22,27,0.32);border:1px solid var(--alloy);padding:20px 22px 22px 22px")}>
             <div style={sx("display:flex;align-items:baseline;gap:10px;margin-bottom:14px;flex:0 0 auto")}>
               <span style={sx("font-family:'Archivo',sans-serif;font-stretch:125%;font-weight:700;font-size:16px;letter-spacing:0.6px;color:var(--ink)")}>UPLOAD DRAWINGS</span>
               <span style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>PDF · PNG · JPG · TIFF</span>
-              <E as="button" onClick={v.closeUpload} aria-label="Close" s="margin-left:auto;border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:15px;padding:2px 6px" h="color:var(--ink)">✕</E>
+              <E as="button" onClick={v.cancelUpload} aria-label="Close" s="margin-left:auto;border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:15px;padding:2px 6px" h="color:var(--ink)">✕</E>
             </div>
 
             {v.upEmpty && (
@@ -117,7 +117,7 @@ export function renderModals(v: any) {
                 </div>
 
                 <div style={sx("display:flex;align-items:center;gap:10px;flex:0 0 auto")}>
-                  <E as="button" onClick={v.closeUpload} s="border:none;background:transparent;color:var(--ink2);font:600 12.5px 'Instrument Sans',sans-serif;padding:8px 10px;cursor:pointer;border-radius:5px" h="background:var(--wash);color:var(--ink)">Cancel</E>
+                  <E as="button" onClick={v.cancelUpload} s="border:none;background:transparent;color:var(--ink2);font:600 12.5px 'Instrument Sans',sans-serif;padding:8px 10px;cursor:pointer;border-radius:5px" h="background:var(--wash);color:var(--ink)">Cancel</E>
                   <E as="button" onClick={v.runExtract} s="margin-left:auto;border:none;background:#F25C05;color:#FFFFFF;font:600 13px 'Instrument Sans',sans-serif;padding:9px 18px;border-radius:6px;cursor:pointer" h="background:#D94F00" f="outline:2px solid var(--blue);outline-offset:1px">{v.upConfirmLabel}</E>
                 </div>
               </div>

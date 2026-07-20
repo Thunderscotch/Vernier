@@ -65,12 +65,6 @@ export function parsePairs(lines: OcrLine[]): { l: OcrLine; p: ParsedChar }[] {
     .filter((x): x is { l: OcrLine; p: ParsedChar } => !!x.p);
 }
 
-// READ + PARSE + placement for one rendered drawing image, without numbering
-// or persistence. Shared by the upload pipeline and the recheck route.
-export async function recognizePlaced(pngPath: string): Promise<PlacedCallout[]> {
-  return placeParsed(parsePairs(await ocrLines(pngPath)));
-}
-
 export async function runPipeline(
   jobId: string,
   documentId: string,

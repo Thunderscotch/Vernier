@@ -35,7 +35,12 @@ export async function GET() {
       include: { _count: { select: { chars: true } } },
       orderBy: { createdAt: "asc" },
     }),
-    prisma.job.findMany({ where: { status: "running" }, orderBy: { createdAt: "asc" } }),
+    // SEARCH: jobs are the OCR-cache warmer (see documents/[id]/ocr/route.ts),
+    // not a real extraction — the dashboard's "IN PROGRESS" widget renders
+    // `doc`/stage straight through, so one of these would show up as a
+    // phantom LOCATE/READ/PARSE/BALLOON job. extract/route.ts already
+    // excludes them for the same reason when reusing a running job.
+    prisma.job.findMany({ where: { status: "running", NOT: { doc: { startsWith: "SEARCH:" } } }, orderBy: { createdAt: "asc" } }),
     prisma.exportRecord.findMany({ orderBy: { createdAt: "desc" } }),
     prisma.teamMember.findMany(),
     prisma.setting.findMany(),

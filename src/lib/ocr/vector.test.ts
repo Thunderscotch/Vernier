@@ -84,4 +84,30 @@ describe("clusterWords", () => {
     expect(clusterWords([])).toEqual([]);
     expect(clusterWords([w("   ", 10, 10, 5)])).toHaveLength(0);
   });
+
+  // Every other test here uses rot 0 or 90 — the along/across projection is
+  // supposed to work at ANY angle, but nothing previously locked that in.
+  describe("at a non-cardinal rotation (45°)", () => {
+    const cos = Math.SQRT1_2,
+      sin = Math.SQRT1_2;
+    // Build words directly in the 45°-rotated text frame (along, across),
+    // then convert to page x/y the way a real rotated PDF text-showing
+    // operator would report them — the inverse of clusterWords' own along()/across().
+    const toXY = (along: number, across: number) => ({ x: along * cos - across * sin, y: along * sin + across * cos });
+
+    it("joins two words that share the rotated baseline", () => {
+      const p1 = toXY(0, 0);
+      const p2 = toXY(22, 0); // right after word1's 20-wide box + a 2pt gap
+      const lines = clusterWords([w("12", p1.x, p1.y, 20, 45), w("34", p2.x, p2.y, 14, 45)]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0].text).toBe("12 34");
+    });
+
+    it("keeps a real gap along the same rotated baseline apart", () => {
+      const p1 = toXY(0, 0);
+      const p2 = toXY(500, 0); // far along the same 45° baseline
+      const lines = clusterWords([w("12", p1.x, p1.y, 20, 45), w("34", p2.x, p2.y, 14, 45)]);
+      expect(lines).toHaveLength(2);
+    });
+  });
 });

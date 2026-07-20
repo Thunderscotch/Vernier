@@ -7,10 +7,12 @@ Deferred scope from the "single demo document + real-upload takeover" change
   currently GLOBAL (first upload by anyone hides the demo for everyone). For true
   multi-tenant isolation, add `userId` to `Document`, backfill, and scope every doc query
   (bootstrap, documents, uploads, exports, characteristics) to the session user.
-- [ ] **Delete-document API route.** The demo is hidden by a reversible view-filter
-  (`hasUploads = count(live:false) > 0`). "Demo reappears when the user removes all their
-  uploads" is correct at the DB level but not reachable from the UI — there is no
-  delete-document endpoint or button yet. Add one to make reversibility user-facing.
+- [ ] **Delete-document API route covers cancel only, not general removal.**
+  `DELETE /api/documents/[id]` (added in the bug-recheck pass, `2026-07-20`) only removes a
+  `"queue"`/`"fail"` row — an abandoned or failed upload — not a real extracted document.
+  "Demo reappears when the user removes all their uploads" is still correct at the DB level
+  but still not reachable from the UI for a genuinely extracted doc; widen this route (or
+  add a second one) if that reversibility needs to become user-facing.
 - [ ] **Admin/ops seed cleanup.** `prisma/seed.ts` still seeds the ops surface
   (model registry, audit events referencing removed docs, analytics funnel). Out of scope
   for the customer dashboard/documents change; revisit if the admin portal should also
@@ -126,6 +128,25 @@ Deferred from the title/table/ballooning region-split change (see the /autoplan 
 - [ ] **`regions.ts` runs client-side on every part-mark click** (recomputing title/table
   regions from the already-loaded `OcrLine[]`) rather than caching the result. Cheap today
   (a few hundred lines, one pass) but worth memoizing if tables/documents grow large.
+
+Deferred from the two-phase upload (analyze/extract) change + the subsequent bug-recheck
+pass (`2026-07-20`):
+
+- [ ] **No retry UI for a failed extraction.** `POST /extract`'s atomic claim now accepts
+  `status:"fail"` too (a failed run produced zero characteristics, so retrying it can never
+  duplicate anything) — but nothing in the client calls `/extract` again for an existing
+  document. A "fail" row's only path forward today is re-uploading the file from scratch.
+  Add a "Retry" action on the failed-document row that POSTs `/extract` directly (a
+  reasonable default method, since the original analyze pass — pages/thumbs — was never
+  persisted, only `srcPath`/`fileMime`).
+- [ ] **`clusterWords`' rotation bucketing is integer-degree, no tolerance.** Two words
+  belonging to one rotated run whose transform angles differ by a fraction of a degree
+  (floating-point noise across separate PDF text-showing operators) round into adjacent
+  integer buckets and never merge, silently fragmenting one callout into two lines.
+  Plausible, not confirmed against the real corpus — `vector.test.ts` now proves the
+  along/across math itself is correct at 45°, but no case yet exercises this edge. Consider
+  bucketing by a coarser tolerance (e.g. nearest 0.5°) or clustering by proximity instead of
+  exact rounding.
 
 ---
 

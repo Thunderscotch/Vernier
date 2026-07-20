@@ -55,11 +55,31 @@ describe("toSafeRegExp", () => {
     expect(re!.test(fold("aaaaaa"))).toBe(false); // NOT interpreted as a pattern
   });
 
-  it("cannot catastrophically backtrack on a ReDoS-shaped query", () => {
-    // The whole reason raw regex is not offered. If this ever hangs instead of
-    // failing, someone has reintroduced user-controlled quantifiers.
+  it("cannot catastrophically backtrack on a literal-metachar query", () => {
+    // A parenthesized query is just escaped literal text (see the test above),
+    // so this only proves escaping works -- it does NOT exercise the wildcard
+    // path, which is the actual place chained backtracking can occur (see next).
     const re = toSafeRegExp("(a+)+$")!;
     const hay = fold("a".repeat(60));
+    const t0 = Date.now();
+    expect(re.test(hay)).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(100);
+  });
+
+  it("rejects queries with too many chained wildcards (the real ReDoS shape)", () => {
+    // Each `*` compiles to an independent [\s\S]*. Chaining many of them
+    // against a haystack full of the anchor char is the textbook multi-`.*`
+    // catastrophic-backtracking shape -- no group or backreference needed.
+    // This must be REJECTED outright, not merely "survive within 100ms" --
+    // a timing assertion here would be exactly the kind of test that passes
+    // today and silently stops meaning anything if the machine gets faster.
+    const evil = "A*".repeat(30) + "ZZZ";
+    expect(toSafeRegExp(evil)).toBeNull();
+  });
+
+  it("still matches quickly with a small number of wildcards", () => {
+    const re = toSafeRegExp("A*A*A*ZZZ")!;
+    const hay = "A".repeat(50);
     const t0 = Date.now();
     expect(re.test(hay)).toBe(false);
     expect(Date.now() - t0).toBeLessThan(100);
