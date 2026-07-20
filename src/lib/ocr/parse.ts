@@ -3,7 +3,7 @@
 // This is the PARSE stage of the extraction pipeline.
 
 export type ParsedChar = {
-  type: string; // DIA | RAD | ANG | THD | SRF | GDT | CHM | LIN
+  type: string; // DIA | RAD | ANG | THD | SRF | GDT | CHM | LIN | HOL | CBORE | CSK | DEP | TXT
   pre?: string;
   nom?: string;
   sym: string; // ± | +/- | lim | none | fcf
@@ -46,6 +46,18 @@ export function parseCharacteristic(raw: string): ParsedChar | null {
   // Radius: R<n> (MAX)?
   m = s.match(new RegExp(`^R\\s*(${NUM})\\s*(MAX)?`, "i"));
   if (m) return { type: "RAD", pre: "R", nom: m[1], sym: "none", suf: m[2] ? " MAX" : undefined, unit: "mm", raw: s, conf: 0.9 };
+
+  // Counterbore: ⌴ Ø<dia> × <depth>
+  m = s.match(new RegExp(`⌴\\s*(?:Ø|⌀)?\\s*(${NUM})\\s*[×x]\\s*(${NUM})`, "i"));
+  if (m) return { type: "CBORE", pre: "⌴ Ø", nom: m[1], sym: "none", suf: ` × ${m[2]}`, unit: "mm", raw: s, conf: 0.85 };
+
+  // Countersink: ⌵ Ø<dia> × <angle>°
+  m = s.match(new RegExp(`⌵\\s*(?:Ø|⌀)?\\s*(${NUM})\\s*[×x]\\s*(${NUM})\\s*°`, "i"));
+  if (m) return { type: "CSK", pre: "⌵ Ø", nom: m[1], sym: "none", suf: ` × ${m[2]}°`, unit: "mm", raw: s, conf: 0.85 };
+
+  // Depth: <n> DEEP | <n> DP
+  m = s.match(new RegExp(`^(${NUM})\\s*(?:DEEP|DP)\\b`, "i"));
+  if (m) return { type: "DEP", nom: m[1], sym: "none", suf: " DEEP", unit: "mm", raw: s, conf: 0.85 };
 
   // Angle: <n>° (± <n>°)?
   m = s.match(new RegExp(`^(${NUM})\\s*°\\s*(?:±\\s*(${NUM}))?`));
@@ -113,7 +125,7 @@ export function parseDrawingCallout(raw: string): ParsedChar | null {
 
   // Only run the mechanical grammar when a real symbol is present — otherwise
   // "ISMB400" / "PLT10*206" would be misread as bare dimensions.
-  const hasSymbol = /[Ø±°φ⌖]|(^|\s)R\s*\d|(^|\s)M\s*\d+\s*[×x]|Ra\s*\d|B\.?\s?C\.?|\+\s*[\d.]+\s*\/\s*-/i.test(s);
+  const hasSymbol = /[Ø±°φ⌖⌴⌵]|(^|\s)R\s*\d|(^|\s)M\s*\d+\s*[×x]|Ra\s*\d|B\.?\s?C\.?|\+\s*[\d.]+\s*\/\s*-|\d\s*(?:DEEP|DP)\b/i.test(s);
   if (hasSymbol) {
     const mech = parseCharacteristic(s);
     if (mech) return mech;

@@ -98,5 +98,91 @@ Deferred from the "UI fix trio" /autoplan review (2026-07-14):
   restriction or dev-mode check that flags `s="...border:..."` combined with
   `h=`/`f=` longhands of the same property family. (A dev-mode runtime guard inside `E`
   was gated at the /autoplan approval — see plan file decision D3.)
-- [ ] **Test infrastructure.** Repo has zero automated tests; verification is manual +
-  tsc/eslint/build. Bootstrap vitest + a smoke E2E once feature churn settles.
+- [x] ~~**Test infrastructure.**~~ vitest bootstrapped (search-ballooning change);
+  49 unit tests now cover the search matcher, vector extraction/clustering, region
+  detection, and the lasso tool gate. Still no component/E2E tests — a smoke E2E once
+  feature churn settles remains open.
+
+Deferred from the title/table/ballooning region-split change (see the /autoplan review):
+
+- [ ] **Table caption vocabulary is a fixed, small list.** Detection anchors on
+  `BILL OF MATERIALS|SUMMARY OF STEEL|SUMMARY OF MATERIALS|MATERIALS? LIST|PARTS? LIST` —
+  a real, disclosed limitation from a 2-drawing sample. A BOM table captioned something
+  else on a different company's template silently isn't detected (safe fallback: nothing
+  excluded, nothing captured — never a wrong answer, just a missed one). Widen the
+  vocabulary as more real templates are seen.
+- [ ] **Table column fidelity is coarser than the ideal split.** `regions.ts`'s header
+  reconstruction merges some adjacent header words that should be separate columns (e.g.
+  "Part Mark Parts" instead of "Part Mark" + "Parts"). The captured DATA is correct; the
+  column boundaries are approximate. Real column-splitting precision (Eng review's
+  "genuinely hardest sub-problem") deferred rather than over-fit to 2 drawings.
+- [ ] **Tables are sheet-1-only**, matching the existing extraction scope (`ea9262a`).
+  A BOM living on sheet 2 of a multi-sheet drawing is never found — bounded by the same
+  multi-sheet gap already tracked above.
+- [ ] **Part-search zero-match state is a toast, not a persistent UI state.** Clicking a
+  BOM Part Mark cell with no body-region match shows "NOT FOUND ON THE DRAWING" via the
+  existing 3.4s-auto-dismiss toast. A QC engineer who looks away misses it. Consider a
+  persistent inline state in the MATERIALS tab instead.
+- [ ] **`regions.ts` runs client-side on every part-mark click** (recomputing title/table
+  regions from the already-loaded `OcrLine[]`) rather than caching the result. Cheap today
+  (a few hundred lines, one pass) but worth memoizing if tables/documents grow large.
+
+---
+
+# Roadmap: comprehensive inspection-characteristic extraction
+
+A 30-category extraction spec was proposed (drawing metadata, GD&T, threads, welds,
+coatings, CAD PMI, geometry, validation rules, canonical JSON schema). Architecture
+decision (gated 2026-07-16): **split by category, not all-or-nothing.** Vernier's
+extraction is a deterministic OCR/vector + regex grammar — free, instant, byte-for-byte
+reproducible, and every feature shipped so far (cache, search, region detection) is built
+on that bet. Categories reachable from text alone extend the grammar. Categories that
+need real geometry or symbol/image recognition (not just characters) need a vision-model
+pass, which is NOT deterministic and costs money+latency per drawing — add it only where
+text genuinely cannot reach.
+
+**A. Grammar-extensible (text-only, free, deterministic) — extend `lib/ocr/parse.ts`:**
+- [x] Counterbore (`⌴ Ø12 ×5`), countersink (`⌵ Ø12 ×90°`), depth (`10 DEEP` / `20 DP`) —
+  implemented 2026-07-16, see `parse.ts` `CounterboreCountersinkDepth` tests.
+- [ ] Arc length + included angle.
+- [ ] Coordinate dimensions (X/Y/Z, ordinate, polar) — needs a datum-origin model, not
+  just a regex; genuinely more work than the counterbore-class additions.
+- [ ] GD&T Feature Control Frame **decomposition**. Today a whole FCF is captured as one
+  opaque `type:"GDT", disp:<raw string>` blob (`parse.ts` GDT branch). The symbols
+  (⌖⏥◎⌭∠⟂⌒) and datum letters (A/B/C) are already text — decomposing into
+  characteristic/tolerance/material-condition/datum-refs is a grammar problem like
+  threads/holes already are, not a vision problem. Real value: currently un-queryable
+  structured data, sitting right next to the search/region-detection infrastructure
+  already built.
+- [ ] Revision block extraction (revision/description/ECO/date/engineer) — same
+  region-detection technique as title/table (`regions.ts`), a new caption vocabulary
+  (`REV|REVISION|ECO`) and column layout, not a new mechanism.
+- [ ] General tolerance table → apply-by-decimal-place inheritance (a dimension with no
+  explicit tolerance gets one from the sheet's own "UNLESS OTHERWISE SPECIFIED" block).
+  Real ASME/ISO practice; likely the highest per-effort accuracy win left on the table.
+- [ ] Material/coating/finish classification — mostly a keyword table
+  (IS2062/anodize/zinc/black oxide/etc.) over text already extracted; low risk.
+- [ ] **Validation rules — pure logic over data already extracted, no new parsing:**
+  duplicate-dimension detection (two callouts, same value+type, near each other — the
+  34px dedup in `recheck/route.ts` already does half of this), missing-tolerance flagging
+  (a LIN/DIA/RAD/ANG with `sym:"none"` and no inherited general tolerance), orphan-datum
+  detection (a datum letter referenced by a GD&T frame with no matching feature). Cheapest
+  remaining item on this list relative to its value; do this right after FCF decomposition.
+
+**B. Needs vision/geometry (do NOT build without a separate cost/latency decision):**
+- [ ] Welding symbol shapes (fillet/groove/spot/etc.) — the graphical symbol itself is not
+  text; callout text near it (size, length, process) is already grammar-reachable, but
+  the symbol identity needs image recognition.
+- [ ] Drawing geometry (leader lines, extension lines, section/detail/auxiliary views,
+  hidden vs visible edges) — needs real vector PATH data. `unpdf`'s `getTextContent()`
+  is text-only; this would need a different extraction call (PDF operator list) or a
+  vision pass over the rendered image.
+- [ ] CAD Semantic/PMI (feature IDs, parent/child relationships) — only exists in native
+  CAD file formats (STEP/PMI-bearing exports), not a rendered PDF. Different input
+  pipeline entirely, not an extension of this one.
+- [ ] Full OCR polygon/rotation reporting per the spec's schema — `OcrLine` already
+  carries `cx/cy/w/h` and vector extraction captures true rotation (`vector.ts`); a
+  four-corner polygon output would be a formatting change, not new capability.
+
+**Not applicable to Vernier's current input (rendered 2D PDF/scan), noted for completeness:**
+CAD PMI dimensions/relationships (needs a CAD-native input, not a raster/vector PDF).
