@@ -132,7 +132,7 @@ export function renderDocuments(v: any) {
             <span>DRG NO</span><span>TITLE</span><span>VENDOR</span><span>SHEETS</span><span>CHARS</span><span>STATUS</span><span>REVIEWER</span><span>UPDATED</span>
           </div>
           {v.docs.map((d: any) => (
-            <E as="div" className="vn-hover" key={d.no} onClick={d.open} s={gridCols + ";padding:0 16px;height:42px;align-items:center;border-bottom:1px solid var(--hairline);cursor:pointer;background:var(--panel)"} h="background:var(--wash)">
+            <E as="div" className="vn-hover" key={d.no} onClick={d.open} s={gridCols + ";padding:0 16px;height:52px;align-items:center;border-bottom:1px solid var(--hairline);cursor:pointer;background:var(--panel)"} h="background:var(--wash)">
               <span style={sx("font:600 12px 'IBM Plex Mono',monospace;color:var(--ink)")}>{d.no}</span>
               <span style={sx("font:500 12.5px 'Instrument Sans',sans-serif;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>{d.t}</span>
               <span style={sx("font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>{d.v}</span>
