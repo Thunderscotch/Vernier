@@ -92,9 +92,12 @@ Deferred from the vector-extraction change (see the /autoplan review).
 
 Deferred from the "UI fix trio" /autoplan review (2026-07-14):
 
-- [ ] **Doc-centric workspace routing.** Workspace is now reachable only via opening a
-  document (rail item removed), but it still lives at `screen: "workspace"` client state.
-  Ideal: `/app/doc/[id]` route so deep links, refresh, and browser back work per-document.
+- [x] ~~**Doc-centric workspace routing.**~~ Done (`2026-07-21`): every screen now has a
+  real URL (`/app`, `/app/documents`, ..., `/app/doc/[id]`) via a `VernierBridge` that
+  feeds `screen`/`docId`/`navigate` into `Vernier.tsx` as props, mounted once in a
+  persistent `app/layout.tsx` so navigation never remounts (and loses) workspace state.
+  Workspace still has no rail entry — reachable only by opening a document, now via a
+  real bookmarkable URL instead of client state.
 - [ ] **Style shorthand/longhand lint guard.** The React 19 "removing a style property
   during rerender" warning class will recur as more DC screens are ported. Add an ESLint
   restriction or dev-mode check that flags `s="...border:..."` combined with
@@ -207,3 +210,22 @@ text genuinely cannot reach.
 
 **Not applicable to Vernier's current input (rendered 2D PDF/scan), noted for completeness:**
 CAD PMI dimensions/relationships (needs a CAD-native input, not a raster/vector PDF).
+
+---
+
+Deferred from the diagram-view reorder feature (`2026-07-21`):
+
+- [ ] **View-label keyword vocabulary is a fixed list** (`SECTION`, `DETAIL`, `VIEW`,
+  cardinal-direction views, `ELEVATION`, `ISOMETRIC`), same disclosed-gap philosophy as
+  `TABLE_CAPTION`/`TITLE_KEYWORDS` — a view captioned something else on an unfamiliar
+  template silently isn't split (safe fallback: numbering stays global reading-order,
+  never a wrong grouping). Widen as more real templates are seen.
+- [ ] **Nearest-anchor view assignment is unvalidated against real multi-view drawings**
+  (no sample in the corpus has more than one view per sheet yet). The radius/dedup
+  constants in `views.ts` are reasoned defaults, not measured — revisit once a real
+  multi-view drawing is available, the same way `regions.ts`'s title/table constants
+  were tuned against SC3/SC4.
+- [ ] **No UI feedback while views are being detected for the first time** on a legacy
+  document (Reorder button triggers `loadOcrLines()` silently) beyond the existing
+  "READING THE SHEET…" line in the panel — fine today, but revisit if detection ever
+  needs to run synchronously against a large OCR set.
