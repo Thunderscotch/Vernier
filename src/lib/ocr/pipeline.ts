@@ -5,7 +5,9 @@ import { toDrawingImage, pdfRenderScale } from "./raster";
 import { ocrLines, type OcrLine } from "./ocr";
 import { putOcrLines } from "./cache";
 import { vectorLines, analyzePdf } from "./vector";
-import { detectAndPersistTables, ballooningPairs } from "./tables";
+import { detectAndPersistTables, detectAndPersistViews, ballooningPairs } from "./tables";
+import { assignViewId } from "./views";
+import { computeNumbering } from "@/lib/numbering";
 
 // The extraction pipeline: LOCATE (rasterize) → READ (OCR) → PARSE (grammar)
 // → BALLOON (number + place). Real work for uploaded drawings; the sample
@@ -117,16 +119,29 @@ export async function runPipeline(
     // balloons — a bare "31.0" in a materials table parses as a valid LIN.
     // Detected tables are captured as real data (DrawingTable), not discarded.
     const regions = await detectAndPersistTables(documentId, 1, lines, width, height);
+    // Separate diagram views on this ONE sheet (FRONT VIEW / SECTION A-A /
+    // DETAIL B, etc) — distinct from multi-sheet. Purely additive: with no
+    // views detected, computeNumbering below reduces to plain reading order.
+    const views = await detectAndPersistViews(documentId, 1, lines, width, height);
     const placedRaw = placeParsed(ballooningPairs(parsePairs(lines), regions));
 
-    // BALLOON — number in reading order (top→bottom, left→right)
+    // BALLOON — number in reading order (top→bottom, left→right), grouped by
+    // view first if any were detected. Shared with the client's
+    // renumber()/removeChar() so there is one sort, not three.
     await setJob(jobId, { stage: 3, pct: 90 });
-    const placed = placedRaw.map((x, i) => ({ ...x, n: i + 1 }));
+    const withView = placedRaw.map((x, i) => ({
+      ...x,
+      _idx: i,
+      viewId: assignViewId(x.boxX + x.boxW / 2, x.boxY + x.boxH / 2, views, width, height),
+    }));
+    const numbering = computeNumbering(withView.map((x) => ({ id: String(x._idx), sheet: 1, x: x.boxX, y: x.boxY, viewId: x.viewId })), views);
+    const nOf = new Map(numbering.map((it) => [it.id, it.n]));
+    const placed = withView.map((x) => ({ ...x, n: nOf.get(String(x._idx))! }));
 
     if (placed.length) {
       await prisma.characteristic.createMany({
         data: placed.map((x) => ({
-          documentId, n: x.n, sheet: 1, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
+          documentId, n: x.n, sheet: 1, viewId: x.viewId, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
           tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
           boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
           raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,

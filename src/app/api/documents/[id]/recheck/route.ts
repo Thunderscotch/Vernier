@@ -5,8 +5,10 @@ import { charToClient } from "@/lib/serialize";
 import { placeParsed, parsePairs, type PlacedCallout } from "@/lib/ocr/pipeline";
 import { getOcrLines } from "@/lib/ocr/cache";
 import { matchLines } from "@/lib/ocr/search";
-import { detectAndPersistTables, ballooningPairs } from "@/lib/ocr/tables";
+import { detectAndPersistTables, detectAndPersistViews, ballooningPairs, type PersistedView } from "@/lib/ocr/tables";
+import { assignViewId } from "@/lib/ocr/views";
 import { rateLimit, clientKey } from "@/lib/rate-limit";
+import { computeNumbering } from "@/lib/numbering";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -48,6 +50,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   let placed: PlacedCallout[];
   let matched = 0;
+  let views: PersistedView[] = [];
+  const imgW = doc.imageW || 1400,
+    imgH = doc.imageH || 950;
   try {
     const lines = await getOcrLines(doc.id, doc.imagePath);
     // Same exclusion, every mode: a title-block field or BOM/table row must
@@ -56,6 +61,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // applied uniformly here too, clicking "Re-recognize" would silently
     // reintroduce the exact spurious callouts the grammar path excludes.
     const regions = await detectAndPersistTables(doc.id, 1, lines, doc.imageW || 1400, doc.imageH || 950);
+    views = await detectAndPersistViews(doc.id, 1, lines, doc.imageW || 1400, doc.imageH || 950);
     if (mode === "search") {
       const hits = matchLines(lines, query!, scope);
       matched = hits.length; // raw match count — reported honestly even if some are excluded below
@@ -102,6 +108,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
           documentId: id,
           n: (n += 1),
           sheet: 1,
+          viewId: assignViewId(x.boxX + x.boxW / 2, x.boxY + x.boxH / 2, views, imgW, imgH),
           type: x.p.type,
           pre: x.p.pre ?? null,
           nom: x.p.nom ?? null,
@@ -126,13 +133,20 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       });
     }
 
-    // Full re-detect renumbers everything in reading order; the additive modes
-    // keep existing numbers.
+    // Full re-detect renumbers everything in reading order, grouped by view;
+    // the additive modes keep existing numbers. Same shared sort as the
+    // client's renumber() — and viewId is recomputed for every survivor too
+    // (self-heal), not just freshly-added ones, since a full re-detect is
+    // exactly the moment stale view membership should be corrected.
     if (mode === "full") {
       const all0 = await tx.characteristic.findMany({ where: { documentId: id } });
-      const ordered = [...all0].sort((a, b) => a.sheet - b.sheet || a.boxY - b.boxY || a.boxX - b.boxX);
-      for (const [i, c] of ordered.entries()) {
-        if (c.n !== i + 1) await tx.characteristic.update({ where: { id: c.id }, data: { n: i + 1 } });
+      const viewIdOf = new Map(all0.map((c) => [c.id, assignViewId(c.boxX + c.boxW / 2, c.boxY + c.boxH / 2, views, imgW, imgH)]));
+      const numbering = computeNumbering(all0.map((c) => ({ id: c.id, sheet: c.sheet, x: c.boxX, y: c.boxY, viewId: viewIdOf.get(c.id) })), views);
+      const nOf = new Map(numbering.map((it) => [it.id, it.n]));
+      for (const c of all0) {
+        const n = nOf.get(c.id)!;
+        const viewId = viewIdOf.get(c.id) ?? null;
+        if (c.n !== n || c.viewId !== viewId) await tx.characteristic.update({ where: { id: c.id }, data: { n, viewId } });
       }
     }
 

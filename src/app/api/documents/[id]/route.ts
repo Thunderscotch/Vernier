@@ -13,6 +13,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     include: {
       chars: { orderBy: [{ sheet: "asc" }, { n: "asc" }] },
       tables: { orderBy: { createdAt: "asc" } },
+      views: { orderBy: { order: "asc" } },
     },
   });
   if (!doc) return NextResponse.json({ error: "not found" }, { status: 404 });
@@ -32,6 +33,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     imageH: doc.imageH ?? null,
     chars: doc.chars.map(charToClient),
     tables: doc.tables.map((t) => ({ title: t.title, headers: JSON.parse(t.headers), rows: JSON.parse(t.rows), bbox: JSON.parse(t.bbox) })),
+    views: doc.views.map((v) => ({ id: v.id, label: v.label, order: v.order, bbox: JSON.parse(v.bbox), anchorX: v.anchorX, anchorY: v.anchorY })),
   });
 }
 

@@ -46,6 +46,7 @@ model Document {
   exports      ExportRecord[]
   ocrCache     OcrCache?
   tables       DrawingTable[]
+  views        DrawingView[]
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 }
@@ -56,6 +57,7 @@ model Characteristic {
   document    Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
   n           Int
   sheet       Int
+  viewId      String? // which DrawingView this balloon belongs to; null = ungrouped (no views detected, or predates this feature)
   type        String
   pre         String?
   nom         String?
@@ -77,6 +79,27 @@ model Characteristic {
   disp        String?
   manual      Boolean      @default(false)
   corrections Correction[]
+}
+
+// A detected separate diagram view on a sheet (FRONT VIEW / SECTION A-A /
+// DETAIL B, etc — multiple views can coexist on ONE sheet, distinct from
+// multi-sheet documents). See lib/ocr/views.ts for detection. `order` is
+// user-chosen numbering order (defaults to detected reading order) and, once
+// set by a user, must survive later re-detection — only bbox/anchor are
+// refreshed on upsert, order is never overwritten.
+model DrawingView {
+  id         String   @id @default(cuid())
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  sheet      Int      @default(1)
+  label      String // detected caption, e.g. "SECTION A-A"
+  bbox       String // JSON {x0,y0,x1,y1} image px
+  order      Int      @default(0)
+  anchorX    Int
+  anchorY    Int
+  createdAt  DateTime @default(now())
+
+  @@unique([documentId, sheet, label])
 }
 
 // A reviewer correction: the quiet training-data asset (original OCR vs human fix).

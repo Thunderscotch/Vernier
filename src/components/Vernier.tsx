@@ -16,7 +16,9 @@ import {
 import { renderModals } from "./parts/Modals";
 import { fold, toSafeRegExp } from "@/lib/ocr/search";
 import { parseDrawingCallout } from "@/lib/ocr/parse";
-import { detectRegions, inAnyRegion } from "@/lib/ocr/regions";
+import { detectRegions, inAnyRegion, inBbox } from "@/lib/ocr/regions";
+import { detectViews, assignViewId } from "@/lib/ocr/views";
+import { computeNumbering } from "@/lib/numbering";
 
 export type Char = {
   id: string;
@@ -38,6 +40,7 @@ export type Char = {
   raw?: string;
   disp?: string;
   manual?: boolean;
+  viewId?: string | null;
 };
 
 type Rgx = {
@@ -53,7 +56,6 @@ type Rgx = {
 type Drag = { x1: number; y1: number; x2: number; y2: number } | null;
 
 type S = {
-  screen: string;
   railMin: boolean;
   chars: Char[];
   rgx: Rgx[];
@@ -107,7 +109,19 @@ type S = {
   winW: number;
   panelOpen: boolean;
   panelTab: "chars" | "materials";
+  // What the canvas + panel show: the normal balloon set, the detected
+  // table region(s), or the detected title-block region. Per-drawing, not
+  // session — reset alongside searchScope on document switch.
+  regionScope: "balloon" | "table" | "title";
   tables: { title: string; headers: string[]; rows: string[][]; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
+  // Diagram views detected on the sheet (FRONT VIEW / SECTION A-A, etc — see
+  // lib/ocr/views.ts), each ordered for per-view balloon numbering. Entering
+  // reorderMode shows them as clickable canvas containers; viewSel is the
+  // user's click order (view ids), separate from `multi` (balloon selection).
+  views: { id: string; label: string; order: number; bbox: { x0: number; y0: number; x1: number; y1: number }; anchorX: number; anchorY: number }[];
+  reorderMode: boolean;
+  viewSel: string[];
+  viewHov: string | null;
   rechecking: boolean;
   searchOpen: boolean;
   searchQ: string;
@@ -133,7 +147,26 @@ const FALLBACK_TEAM = [
 
 const HALOS = true;
 
-export default class Vernier extends React.Component<Record<string, never>, S> {
+// Screen name -> real URL. The single source of truth for both the nav
+// rail's links and the command palette's "Go to X" targets. Workspace is
+// deliberately absent — it has a real URL (/app/doc/[id]) but is reachable
+// only by opening a document, never a plain nav target (see goScreen/openDocument).
+export const SCREEN_PATHS: Record<string, string> = {
+  dashboard: "/app",
+  documents: "/app/documents",
+  review: "/app/review",
+  exports: "/app/exports",
+  projects: "/app/projects",
+  settings: "/app/settings",
+};
+
+export type VernierProps = {
+  screen: string;
+  docId?: string;
+  navigate: (href: string) => void;
+};
+
+export default class Vernier extends React.Component<VernierProps, S> {
   wrapRef = React.createRef<HTMLDivElement>();
   listRef = React.createRef<HTMLDivElement>();
   svgRef = React.createRef<SVGSVGElement>();
@@ -148,7 +181,6 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   measT?: ReturnType<typeof setTimeout>;
 
   state: S = {
-    screen: "dashboard",
     railMin: false,
     chars: [
       { id: "c1", n: 1, sheet: 1, type: "DIA", pre: "Ø", nom: "120.0", sym: "±", tp: "0.5", tm: "0.5", unit: "mm", conf: 0.99, st: "verified", box: [244, 283, 116, 24], bal: [222, 258], zone: "B2" },
@@ -216,7 +248,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     winW: 1440,
     panelOpen: false,
     panelTab: "chars",
+    regionScope: "balloon",
     tables: [],
+    views: [],
+    reorderMode: false,
+    viewSel: [],
+    viewHov: null,
     rechecking: false,
     searchOpen: false,
     searchQ: "",
@@ -238,7 +275,21 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   docH() {
     return this.state.activeDoc?.imageH || 950;
   }
+  // Opening a document is just a navigation — the URL change is what drives
+  // hydrateDoc (via componentDidMount/componentDidUpdate watching props.docId).
   openDocument(id: string) {
+    this.props.navigate("/app/doc/" + id);
+  }
+  // The actual "open a document" work, run from the docId route param rather
+  // than a click handler — so a refresh, a deep link, and browser back/forward
+  // all hydrate the workspace exactly like an in-app click does.
+  hydrateDoc(id: string) {
+    // Returning to the document that's ALREADY open (e.g. Back to Documents,
+    // then Forward to the same doc) must not refetch or reset zoom/selection/
+    // mid-edit state — only a genuine document SWITCH does that. Checked
+    // before the interval-clear below too, so a same-doc return doesn't kill
+    // an in-flight poll that belongs to the very document still open.
+    if (this.state.activeDoc?.id === id) return;
     // A cold OCR job or a goToPart retry can still be in flight for whatever
     // document was open before. Without clearing them here, the poll's
     // completion callback later writes ITS document's ocrLines into the
@@ -249,6 +300,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       .then((d) => {
         if (!d || !d.id) {
           this.toast("COULD NOT OPEN DOCUMENT");
+          this.props.navigate("/app/documents");
           return;
         }
         this.liveDocId = d.id;
@@ -257,8 +309,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
             activeDoc: { id: d.id, drgNo: d.drgNo, title: d.title, revision: d.revision, sheets: d.sheets, isSample: !!d.isSample, hasImage: !!d.hasImage, imageW: d.imageW || 1400, imageH: d.imageH || 950 },
             chars: d.chars || [],
             tables: d.tables || [],
+            views: d.views || [],
+            reorderMode: false,
+            viewSel: [],
+            viewHov: null,
             panelTab: "chars",
-            screen: "workspace",
+            regionScope: "balloon",
             sheet: 1,
             selId: null,
             multi: [],
@@ -284,7 +340,17 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         );
         this.track("open", d.drgNo);
       })
-      .catch(() => this.toast("COULD NOT OPEN DOCUMENT"));
+      .catch(() => {
+        this.toast("COULD NOT OPEN DOCUMENT");
+        this.props.navigate("/app/documents");
+      });
+  }
+  // The single seam every plain screen-change goes through (rail clicks, the
+  // command palette, ⌘E, etc). Workspace is excluded on purpose — it always
+  // navigates via openDocument(id), never a bare screen name.
+  goScreen(screen: string) {
+    const path = SCREEN_PATHS[screen];
+    if (path) this.props.navigate(path);
   }
 
   ocrT?: any;
@@ -340,6 +406,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     window.addEventListener("resize", this.resizeH);
     this.setState({ winW: window.innerWidth });
     this.loadData();
+    // Deep link / refresh straight onto /app/doc/[id]: hydrate from the URL,
+    // the same path a Back/Forward navigation uses via componentDidUpdate.
+    if (this.props.docId) this.hydrateDoc(this.props.docId);
     this.apiGet("/api/auth/me")
       .then((u) => {
         if (u && u.name) this.setState({ sessionUser: u });
@@ -360,9 +429,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     // shows that snapshot. No client-side fake progress animation.
   }
 
-  componentDidUpdate() {
+  componentDidUpdate(prevProps: VernierProps) {
     this.syncTheme();
     this.syncWheelListener();
+    // In-app navigation to a different doc AND browser back/forward both land
+    // here (the URL, hence props.docId, is the only thing that changed).
+    if (this.props.docId && this.props.docId !== prevProps.docId) this.hydrateDoc(this.props.docId);
   }
   // React's synthetic onWheel is attached passively at the document root
   // (since React 17), so e.preventDefault() inside a JSX onWheel handler is
@@ -654,12 +726,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     this.toast("VERIFIED WITH OVERRIDE — LOGGED");
   }
   renumber() {
-    const ordered = [...this.state.chars].sort((a, b) => a.sheet - b.sheet || a.box[1] - b.box[1] || a.box[0] - b.box[0]);
-    const items = ordered.map((c, i) => ({ id: c.id, n: i + 1 }));
+    const items = computeNumbering(this.state.chars.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })));
+    const nOf = new Map(items.map((it) => [it.id, it.n]));
     this.mut((chars) => {
-      ordered.forEach((c, i) => {
-        const t = chars.find((x) => x.id === c.id);
-        if (t) t.n = i + 1;
+      chars.forEach((c) => {
+        const n = nOf.get(c.id);
+        if (n != null) c.n = n;
       });
     });
     this.apiSend("/api/characteristics", "PATCH", { items });
@@ -710,9 +782,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     this.pushUndo();
     // Keep numbers contiguous: renumber the survivors in reading order.
     const remaining = this.state.chars.filter((c) => c.id !== id).map((c) => ({ ...c }));
-    const ordered = [...remaining].sort((a, b) => a.sheet - b.sheet || a.box[1] - b.box[1] || a.box[0] - b.box[0]);
-    ordered.forEach((c, i) => (c.n = i + 1));
-    const items = ordered.map((c) => ({ id: c.id, n: c.n }));
+    const items = computeNumbering(remaining.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })));
+    const nOf = new Map(items.map((it) => [it.id, it.n]));
+    remaining.forEach((c) => (c.n = nOf.get(c.id) ?? c.n));
     this.setState((prev) => ({
       chars: remaining,
       selId: prev.selId === id ? null : prev.selId,
@@ -756,6 +828,70 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         this.setState({ rechecking: false });
         this.toast("RECHECK FAILED — TRY AGAIN");
       });
+  }
+  // The "title" scope needs the drawing's OCR lines to find the title-block
+  // region client-side (regions.ts is deliberately IO-free and runs the
+  // exact same detection as the server). Trigger a load the first time the
+  // user asks for it, same as search does.
+  setRegionScope(scope: "balloon" | "table" | "title") {
+    this.setState({ regionScope: scope, panelTab: scope === "table" ? "materials" : "chars" });
+    if (scope === "title" && !this.state.ocrLines && !this.state.ocrWarming) this.loadOcrLines();
+  }
+  // bbox + the OCR lines inside it, or null/[] before OCR has loaded / if no
+  // confident title cluster exists on this sheet.
+  titleRegionInfo(): { bbox: { x0: number; y0: number; x1: number; y1: number } | null; lines: string[] } {
+    const s = this.state;
+    if (!s.ocrLines) return { bbox: null, lines: [] };
+    const bbox = detectRegions(s.ocrLines, this.docW(), this.docH()).title;
+    if (!bbox) return { bbox: null, lines: [] };
+    const lines = s.ocrLines.filter((l) => inBbox(l.cx, l.cy, bbox)).map((l) => l.text);
+    return { bbox, lines };
+  }
+  // The effective view list for the reorder UI: server-persisted views if any
+  // exist, else views computed live from cached OCR lines (a document whose
+  // extraction predates this feature has none persisted yet — this lets the
+  // reorder UI still work off already-loaded OCR, same as titleRegionInfo).
+  liveViews(): S["views"] {
+    const s = this.state;
+    if (s.views.length) return s.views;
+    if (!s.ocrLines) return [];
+    return detectViews(s.ocrLines, this.docW(), this.docH()).map((v, i) => ({ ...v, order: i }));
+  }
+  toggleReorderMode() {
+    const entering = !this.state.reorderMode;
+    this.setState({ reorderMode: entering, viewSel: [], viewHov: null });
+    if (entering && !this.state.ocrLines && !this.state.ocrWarming) this.loadOcrLines();
+  }
+  toggleViewSelect(id: string) {
+    this.setState((prev) => ({ viewSel: prev.viewSel.includes(id) ? prev.viewSel.filter((v) => v !== id) : [...prev.viewSel, id] }));
+  }
+  // Persist the user's click order (selected views first, in click order;
+  // any left unselected keep their existing/default order after), re-derive
+  // every char's viewId from the freshly-persisted views (real ids, since a
+  // legacy doc may be getting its views created here for the first time),
+  // then renumber grouped by that order — same shared computeNumbering as
+  // renumber()/removeChar().
+  applyViewOrder() {
+    const s = this.state;
+    const id = s.activeDoc?.id || this.liveDocId;
+    const all = this.liveViews();
+    if (!id || all.length < 2) return;
+    const rest = all.filter((v) => !s.viewSel.includes(v.id)).sort((a, b) => a.order - b.order);
+    const ordered = [...s.viewSel.map((vid) => all.find((v) => v.id === vid)!), ...rest];
+    const items = ordered.map((v, i) => ({ label: v.label, bbox: v.bbox, anchorX: v.anchorX, anchorY: v.anchorY, order: i }));
+    fetch("/api/views", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: id, sheet: 1, items }) })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .then((res) => {
+        const persisted: S["views"] = res.views || [];
+        const withView = this.state.chars.map((c) => ({ ...c, viewId: assignViewId(c.box[0] + c.box[2] / 2, c.box[1] + c.box[3] / 2, persisted, this.docW(), this.docH()) }));
+        const numbering = computeNumbering(withView.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })), persisted);
+        const nOf = new Map(numbering.map((it) => [it.id, it.n]));
+        const nextChars = withView.map((c) => ({ ...c, n: nOf.get(c.id) ?? c.n }));
+        this.setState({ chars: nextChars, views: persisted, reorderMode: false, viewSel: [] });
+        this.apiSend("/api/characteristics", "PATCH", { items: nextChars.map((c) => ({ id: c.id, n: c.n, viewId: c.viewId })) });
+        this.toast("RENUMBERED BY VIEW");
+      })
+      .catch(() => this.toast("COULD NOT SAVE VIEW ORDER"));
   }
   // Pull the drawing's OCR lines so search can match locally: the count and the
   // canvas highlight update as you type, with no request per keystroke. On a
@@ -968,7 +1104,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     }
     if (meta && k.toLowerCase() === "e") {
       e.preventDefault();
-      this.setState({ screen: "exports" });
+      this.goScreen("exports");
       return;
     }
     if (s.confirmOpen) {
@@ -979,7 +1115,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       if (k === "Escape") this.cancelUpload();
       return;
     }
-    if (s.screen === "workspace") {
+    if (this.props.screen === "workspace") {
       if (k === "f" || k === "F") {
         e.preventDefault();
         if (this.state.activeDoc?.hasImage) {
@@ -1005,7 +1141,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         e.preventDefault();
         this.removeChar(s.selId);
       } else if (k === "Escape") this.setState({ selId: null, multi: [], tool: "select", editId: null, measure: null });
-    } else if (s.screen === "review") {
+    } else if (this.props.screen === "review") {
       const items = this.queueItems();
       if (k === "j" || k === "J") this.setState({ qSel: Math.min(items.length - 1, s.qSel + 1) });
       else if (k === "k" || k === "K") this.setState({ qSel: Math.max(0, s.qSel - 1) });
@@ -1180,6 +1316,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     // the panel agree. Exports pass static:true and are never filtered — a view
     // preference must not silently change the delivered artifact.
     if (!opts.static && this.searchFilterOn()) list = list.filter((c) => this.charMatches(c));
+    // The scope selector is exclusive, like the BALLOONS/BOXES/RAW OCR view
+    // toggle: picking "table" or "title" shows THAT region only, not balloons
+    // dimmed underneath it. reorderMode is the same idea — while arranging
+    // view containers, balloons are hidden so a container click never fights
+    // balloon hit-testing (balDown).
+    if (!opts.static && (s.regionScope !== "balloon" || s.reorderMode)) list = [];
     list.forEach((c) => {
       const b = c.box;
       const sel = !opts.static && (c.id === s.selId || s.multi.indexOf(c.id) >= 0);
@@ -1257,6 +1399,62 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       const A = s.addBox;
       els.push(E("rect", { key: "adb", x: Math.min(A.x1, A.x2), y: Math.min(A.y1, A.y2), width: Math.abs(A.x2 - A.x1), height: Math.abs(A.y2 - A.y1), rx: 2, fill: "#F25C05", fillOpacity: 0.09, stroke: "#F25C05", strokeWidth: 1.4, strokeDasharray: "6 4" }));
     }
+    const regionBox = (key: string, b: { x0: number; y0: number; x1: number; y1: number }) =>
+      E("rect", { key, x: b.x0 - 6, y: b.y0 - 6, width: b.x1 - b.x0 + 12, height: b.y1 - b.y0 + 12, rx: 4, fill: "#2456A6", fillOpacity: 0.06, stroke: "#2456A6", strokeWidth: 1.6, strokeDasharray: "5 3" });
+    if (!opts.static && s.regionScope === "table" && !s.reorderMode) {
+      (s.tables || []).forEach((t, i) => t.bbox && els.push(regionBox("tblr" + i, t.bbox)));
+    }
+    if (!opts.static && s.regionScope === "title" && !s.reorderMode) {
+      const bbox = this.titleRegionInfo().bbox;
+      if (bbox) els.push(regionBox("ttlr", bbox));
+    }
+    // Reorder mode: every detected view as a persistent, clickable container
+    // (unlike the transient lasso rect) — click order becomes numbering
+    // order. Selected containers get a numbered badge showing that order.
+    if (!opts.static && s.reorderMode) {
+      this.liveViews().forEach((v) => {
+        const b = v.bbox;
+        const selIdx = s.viewSel.indexOf(v.id);
+        const sel = selIdx >= 0;
+        const hov = v.id === s.viewHov;
+        const kids: any[] = [
+          E("rect", {
+            key: "r",
+            x: b.x0 - 6,
+            y: b.y0 - 6,
+            width: b.x1 - b.x0 + 12,
+            height: b.y1 - b.y0 + 12,
+            rx: 4,
+            fill: "#2456A6",
+            fillOpacity: sel ? 0.09 : hov ? 0.05 : 0.02,
+            stroke: "#2456A6",
+            strokeWidth: sel ? 2 : 1.3,
+            strokeOpacity: sel ? 1 : hov ? 0.75 : 0.45,
+          }),
+          E("text", { key: "lbl", x: b.x0 - 4, y: b.y0 - 12, fill: "#5A6672", style: { font: "600 10px 'IBM Plex Mono',monospace" } }, v.label),
+        ];
+        if (sel) {
+          kids.push(E("circle", { key: "bc", cx: b.x0 - 6, cy: b.y0 - 6, r: 11, fill: "#2456A6" }));
+          kids.push(E("text", { key: "bt", x: b.x0 - 6, y: b.y0 - 2, textAnchor: "middle", fill: "#FFFFFF", style: { font: "600 12px 'IBM Plex Mono',monospace" } }, String(selIdx + 1)));
+        }
+        els.push(
+          E(
+            "g",
+            {
+              key: "vw" + v.id,
+              style: { cursor: "pointer" },
+              onMouseDown: (e: React.MouseEvent) => {
+                e.stopPropagation();
+                this.toggleViewSelect(v.id);
+              },
+              onMouseEnter: () => this.setState({ viewHov: v.id }),
+              onMouseLeave: () => this.setState({ viewHov: null }),
+            },
+            kids,
+          ),
+        );
+      });
+    }
     return E("g", { key: "ov" }, els);
   }
 
@@ -1331,26 +1529,32 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   }
 
   palItems() {
-    const go = (sc: string) => () => this.setState({ screen: sc });
+    const go = (sc: string) => () => this.goScreen(sc);
     // Workspace is opened only via a document; its palette commands are shown
     // only when a drawing is open, so they never strand the user on the empty state.
     const hasDoc = !!this.state.activeDoc;
+    // Every one of these is gated on hasDoc, meaning activeDoc is already
+    // hydrated — the navigate() call just re-focuses the workspace URL if the
+    // user had wandered off; the side effect runs on already-loaded state, so
+    // there's no fetch to race (contrast with hydrateDoc's fresh-doc path,
+    // where zoomFit/loadOcrLines correctly wait for the docId prop to arrive).
+    const toDoc = () => this.openDocument(this.state.activeDoc!.id);
     const all = [
       { t: "Go to Dashboard", k: "", run: go("dashboard") },
       { t: "Go to Documents", k: "", run: go("documents") },
-      ...(hasDoc ? [{ t: "Resume current drawing", k: "", run: go("workspace") }] : []),
+      ...(hasDoc ? [{ t: "Resume current drawing", k: "", run: toDoc }] : []),
       { t: "Go to Review Queue", k: "", run: go("review") },
       { t: "Go to Exports", k: "⌘E", run: go("exports") },
       { t: "Upload drawings", k: "", run: () => this.openUpload() },
       ...(hasDoc && this.state.activeDoc?.hasImage
-        ? [{ t: "Find callouts and balloon them", k: "F", run: () => { this.setState({ screen: "workspace", searchOpen: true }); this.loadOcrLines(); } }]
+        ? [{ t: "Find callouts and balloon them", k: "F", run: () => { toDoc(); this.setState({ searchOpen: true }); this.loadOcrLines(); } }]
         : []),
       ...(hasDoc
         ? [
-            { t: "Verify all characteristics", k: "", run: () => { this.setState({ screen: "workspace" }); this.verifyAll(); } },
-            { t: "Add balloon at cursor", k: "B", run: () => this.setState({ screen: "workspace", tool: "add" }) },
+            { t: "Verify all characteristics", k: "", run: () => { toDoc(); this.verifyAll(); } },
+            { t: "Add balloon at cursor", k: "B", run: () => { toDoc(); this.setState({ tool: "add" }); } },
             { t: "Renumber balloons — reading order", k: "R", run: () => this.renumber() },
-            { t: "Next needs-review item", k: "N", run: () => { this.setState({ screen: "workspace" }); this.nextNeeds(); } },
+            { t: "Next needs-review item", k: "N", run: () => { toDoc(); this.nextNeeds(); } },
           ]
         : []),
       { t: "Toggle compact rows", k: "", run: () => this.setState({ compact: !this.compactV() }) },
@@ -1470,7 +1674,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       this.openDocument(docId);
     } else {
       this.loadData();
-      this.setState({ screen: "documents" });
+      this.goScreen("documents");
     }
   }
 
@@ -1530,7 +1734,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
         pillC: (pill[d.st] || pill.queue)[1],
         open: () => {
           if (!d.id) {
-            this.setState({ screen: "workspace" });
+            // The offline/demo fallback row above carries no real id — fall
+            // back to whatever document is actually loaded, if any, rather
+            // than routing to an id-less workspace URL.
+            const fallbackId = this.state.activeDoc?.id ?? this.liveDocId;
+            if (fallbackId) this.openDocument(fallbackId);
+            else this.toast("NO DOCUMENT TO OPEN");
             return;
           }
           // A "queue"/"fail" row has no image and no characteristics — opening
@@ -1619,9 +1828,12 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     const s = this.state;
     return {
       panelTab: s.panelTab,
+      // Keep the CHARACTERISTICS/MATERIALS tabs and the BALLOON/TABLE/TITLE
+      // scope selector in sync either way this is clicked — otherwise the
+      // canvas can end up highlighting a region the visible tab disagrees with.
       setPanelTab: {
-        chars: () => this.setState({ panelTab: "chars" }),
-        materials: () => this.setState({ panelTab: "materials" }),
+        chars: () => this.setRegionScope(s.regionScope === "title" ? "title" : "balloon"),
+        materials: () => this.setRegionScope("table"),
       },
       tableCount: s.tables.length,
       tables: s.tables.map((t) => {
@@ -1692,7 +1904,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
   renderVals(): any {
     const s = this.state;
     const z = this.zoomV();
-    const active = s.screen;
+    const active = this.props.screen;
     const winW = s.winW;
     const isNarrow = winW < 1024;
     const isMobile = winW < 680;
@@ -1704,9 +1916,9 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
     const A = "var(--blue-wash)";
     const railBg: any = {};
     const nav: any = {};
-    ["dashboard", "documents", "workspace", "review", "exports", "projects", "settings"].forEach((k) => {
+    ["dashboard", "documents", "review", "exports", "projects", "settings"].forEach((k) => {
       railBg[k] = active === k ? A : "transparent";
-      nav[k] = () => this.setState({ screen: k });
+      nav[k] = () => this.goScreen(k);
     });
     // Workspace is no longer a rail destination (opened only via a document);
     // it's a Documents detail surface, so light Documents while it's active.
@@ -1762,6 +1974,14 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       chipBg[f] = chipOn(f) ? "var(--ink)" : "var(--wash)";
       chipC[f] = chipOn(f) ? "var(--panel)" : "var(--ink2)";
     });
+    const regionScopeBg: any = {},
+      regionScopeC: any = {};
+    (["balloon", "table", "title"] as const).forEach((sc) => {
+      const on = s.regionScope === sc;
+      regionScopeBg[sc] = on ? "var(--ink)" : "var(--panel)";
+      regionScopeC[sc] = on ? "var(--panel)" : "var(--ink2)";
+    });
+    const titleInfo = s.regionScope === "title" ? this.titleRegionInfo() : { bbox: null, lines: [] };
     const toolBg: any = {},
       toolC: any = {};
     ["select", "pan", "add", "lasso", "renum", "measure"].forEach((t) => {
@@ -1958,7 +2178,7 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       // State-preserving return to the open drawing (rail no longer has Workspace).
       // Explicit binding — gating on workDrg would show a bogus back button (it
       // falls back to the demo drg when no doc is open).
-      backToDoc: ad ? { drgNo: ad.drgNo, run: () => this.setState({ screen: "workspace" }) } : null,
+      backToDoc: ad ? { drgNo: ad.drgNo, run: () => this.openDocument(ad.id) } : null,
       workTitle: ad?.title || "Bearing Housing Flange",
       workRev: ad?.revision || "REV C",
       workSheets: ad?.sheets || 2,
@@ -1978,6 +2198,24 @@ export default class Vernier extends React.Component<Record<string, never>, S> {
       },
       chipBg,
       chipC,
+      regionScope: s.regionScope,
+      setRegionScope: {
+        balloon: () => this.setRegionScope("balloon"),
+        table: () => this.setRegionScope("table"),
+        title: () => this.setRegionScope("title"),
+      },
+      regionScopeBg,
+      regionScopeC,
+      titleWarming: s.regionScope === "title" && s.ocrWarming,
+      titleLines: titleInfo.lines,
+      reorderMode: s.reorderMode,
+      toggleReorderMode: () => this.toggleReorderMode(),
+      reorderWarming: s.reorderMode && s.ocrWarming,
+      reorderViews: this.liveViews().map((v) => ({ id: v.id, label: v.label, order: s.viewSel.indexOf(v.id) })),
+      toggleViewSelect: (id: string) => this.toggleViewSelect(id),
+      clearViewSel: () => this.setState({ viewSel: [] }),
+      canApplyOrder: s.viewSel.length >= 2,
+      applyViewOrder: () => this.applyViewOrder(),
       sortBg: s.sortConf ? "var(--ink)" : "var(--panel)",
       sortC: s.sortConf ? "var(--panel)" : "var(--ink2)",
       toggleSort: () => this.setState({ sortConf: !s.sortConf }),

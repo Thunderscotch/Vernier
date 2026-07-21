@@ -28,7 +28,7 @@ function mockEvent() {
 
 describe("balDown tool gate", () => {
   it("does NOT capture the mousedown when a non-select tool is active", () => {
-    const v = new Vernier({});
+    const v = new Vernier({ screen: "workspace", navigate: () => {} });
     v.state = { ...v.state, tool: "lasso" };
     const e = mockEvent();
 
@@ -41,7 +41,7 @@ describe("balDown tool gate", () => {
   });
 
   it.each(["measure", "add", "pan"])("also lets the %s tool receive the mousedown", (tool) => {
-    const v = new Vernier({});
+    const v = new Vernier({ screen: "workspace", navigate: () => {} });
     v.state = { ...v.state, tool };
     const e = mockEvent();
 
@@ -56,7 +56,7 @@ describe("balDown tool gate", () => {
     // one assertion — the environment is deliberately node-only (see
     // vitest.config.ts) so the OCR/search unit tests stay fast and dep-free.
     vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    const v = new Vernier({});
+    const v = new Vernier({ screen: "workspace", navigate: () => {} });
     v.state = { ...v.state, tool: "select" };
     // svgPt() reads svgRef.current; give it a minimal stand-in.
     v.svgRef = { current: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) } } as unknown as typeof v.svgRef;

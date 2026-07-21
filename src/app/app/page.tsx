@@ -1,10 +1,11 @@
 import type { Metadata } from "next";
-import Vernier from "@/components/Vernier";
 
 export const metadata: Metadata = {
-  title: "Vernier — Workspace",
+  title: "Vernier — Dashboard",
 };
 
+// Renders nothing — the layout's VernierBridge draws the actual screen. This
+// file exists only so /app itself resolves as a route.
 export default function AppPage() {
-  return <Vernier />;
+  return null;
 }

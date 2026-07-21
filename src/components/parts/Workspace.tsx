@@ -201,8 +201,80 @@ export function renderWorkspace(v: any) {
             )}
           </div>
 
-          {v.panelTab === "materials" ? (
+          {/* scope selector — what the canvas highlights and this panel lists:
+              the normal balloon set, the detected table region, or the title block */}
+          <div style={sx("display:flex;align-items:center;gap:6px;padding:9px 12px 0 14px")}>
+            <span style={sx("font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3)")}>SCOPE</span>
+            <div style={sx("display:flex;border:1px solid var(--alloy);border-radius:5px;overflow:hidden")}>
+              {(["balloon", "table", "title"] as const).map((sc, i) => (
+                <button
+                  key={sc}
+                  onClick={v.setRegionScope[sc]}
+                  aria-pressed={v.regionScope === sc}
+                  style={{ padding: "3.5px 10px", border: "none", borderLeft: i ? "1px solid var(--alloy)" : "none", cursor: "pointer", font: "600 10px 'IBM Plex Mono',monospace", letterSpacing: "0.4px", background: v.regionScopeBg[sc], color: v.regionScopeC[sc] }}
+                >
+                  {sc.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            {/* Reorder is a mode, not a scope: it doesn't replace BALLOON/TABLE/TITLE,
+                it temporarily takes over the canvas + this panel to let the user
+                click diagram-view containers into a numbering order. */}
+            <E
+              as="button"
+              onClick={v.toggleReorderMode}
+              aria-pressed={v.reorderMode}
+              title="Show separate diagram views on this sheet as selectable containers, and choose the order balloons should number in"
+              s="margin-left:auto;border:1px solid var(--alloy);border-radius:5px;cursor:pointer;padding:3.5px 9px;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.4px"
+              h="border:1px solid var(--alloy2)"
+              style={{ background: v.reorderMode ? "var(--ink)" : "var(--panel)", color: v.reorderMode ? "var(--panel)" : "var(--ink2)" }}
+            >
+              REORDER
+            </E>
+          </div>
+
+          {v.reorderMode ? (
+            <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px")} aria-live="polite">
+              <div style={sx("font:400 11.5px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>Click the containers on the drawing in the order balloons should number. Views you don&apos;t click keep their existing order, after the ones you pick.</div>
+              {v.reorderWarming && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>READING THE SHEET…</div>}
+              {!v.reorderWarming && !v.reorderViews.length && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>NO SEPARATE VIEWS DETECTED ON THIS SHEET</div>}
+              {v.reorderViews.map((rv: any) => (
+                <div
+                  key={rv.id}
+                  onClick={() => v.toggleViewSelect(rv.id)}
+                  style={sx("display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid var(--alloy);border-radius:6px;cursor:pointer;background:var(--panel)")}
+                >
+                  <span
+                    style={{
+                      ...sx("width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font:600 11px 'IBM Plex Mono',monospace;flex:0 0 auto"),
+                      background: rv.order >= 0 ? "#2456A6" : "var(--wash)",
+                      color: rv.order >= 0 ? "#FFFFFF" : "var(--ink3)",
+                    }}
+                  >
+                    {rv.order >= 0 ? rv.order + 1 : "—"}
+                  </span>
+                  <span style={sx("font:500 12.5px 'IBM Plex Mono',monospace;color:var(--ink)")}>{rv.label}</span>
+                </div>
+              ))}
+              <div style={sx("display:flex;gap:8px;margin-top:4px")}>
+                <E as="button" onClick={v.clearViewSel} s="border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:600 11.5px 'Instrument Sans',sans-serif;padding:7px 12px;border-radius:5px;cursor:pointer" h="background:var(--wash)">
+                  Clear
+                </E>
+                <E
+                  as="button"
+                  onClick={v.applyViewOrder}
+                  disabled={!v.canApplyOrder}
+                  s="flex:1;border:none;background:#F25C05;color:#FFFFFF;font:600 12.5px 'Instrument Sans',sans-serif;padding:8px 12px;border-radius:6px;cursor:pointer"
+                  h="background:#D94F00"
+                  style={{ opacity: v.canApplyOrder ? 1 : 0.45 }}
+                >
+                  Apply Order &amp; Renumber
+                </E>
+              </div>
+            </div>
+          ) : v.panelTab === "materials" ? (
             <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:16px")}>
+              {!v.tables.length && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>NO TABLE DETECTED ON THIS SHEET</div>}
               {v.tables.map((t: any, ti: number) => (
                 <div key={ti} style={sx("border:1px solid var(--alloy);border-radius:6px;overflow:hidden")}>
                   <div style={sx("font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.6px;color:var(--ink2);background:var(--wash);padding:7px 10px;border-bottom:1px solid var(--alloy)")}>{t.title}</div>
@@ -239,6 +311,14 @@ export function renderWorkspace(v: any) {
                     </table>
                   </div>
                 </div>
+              ))}
+            </div>
+          ) : v.regionScope === "title" ? (
+            <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px")} aria-live="polite">
+              {v.titleWarming && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>READING THE SHEET…</div>}
+              {!v.titleWarming && !v.titleLines.length && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>NO TITLE BLOCK DETECTED ON THIS SHEET</div>}
+              {v.titleLines.map((t: string, i: number) => (
+                <div key={i} style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink);padding:6px 9px;border:1px solid var(--hairline);border-radius:5px;background:var(--wash-soft)")}>{t}</div>
               ))}
             </div>
           ) : (
@@ -320,7 +400,7 @@ export function renderWorkspace(v: any) {
             </>
           )}
 
-          {v.panelTab === "chars" && (
+          {!v.reorderMode && v.panelTab === "chars" && v.regionScope === "balloon" && (
             <div style={sx("flex:0 0 auto;border-top:1px solid var(--alloy);padding:10px 14px 12px 14px;display:flex;flex-direction:column;gap:8px")}>
               <div style={sx("display:flex;justify-content:space-between;align-items:baseline")}>
                 <span style={sx("font:600 11px 'IBM Plex Mono',monospace;color:var(--ink2)")}>{v.vDone}/{v.vTotal} VERIFIED</span>

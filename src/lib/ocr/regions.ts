@@ -27,7 +27,7 @@ const MIN_HEADER_HITS = 2;
 // coincidentally fired on scattered dimension text, not a real cluster.
 const MAX_REGION_AREA_FRACTION = 0.35;
 
-function bboxOf(pts: { cx: number; cy: number }[]): Bbox {
+export function bboxOf(pts: { cx: number; cy: number }[]): Bbox {
   return {
     x0: Math.min(...pts.map((p) => p.cx)),
     y0: Math.min(...pts.map((p) => p.cy)),
@@ -282,7 +282,15 @@ export function detectRegions(lines: OcrLine[], pageW: number, pageH: number): R
   return { title: findTitleRegion(lines, pageW, pageH), tables: findTableRegions(lines) };
 }
 
-/** Is this line's centre inside any detected region? */
+/**
+ * Is this line's centre inside any detected TITLE or TABLE region? Diagram
+ * views (see views.ts) are a SEPARATE, deliberately independent concept — a
+ * view is a grouping overlay (which balloons belong together for numbering),
+ * not an exclusion region, so it is never folded into `Regions`/this check.
+ * Unlike a title field or a BOM row, a view's bbox covers most of the
+ * ballooned dimension text on the sheet; excluding it would delete nearly
+ * every balloon.
+ */
 export function inAnyRegion(l: OcrLine, regions: Regions): boolean {
   if (regions.title && inBbox(l.cx, l.cy, regions.title)) return true;
   return regions.tables.some((t) => inBbox(l.cx, l.cy, t.bbox));
