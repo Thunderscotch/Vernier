@@ -157,7 +157,14 @@ export function renderDocuments(v: any) {
               <span style={sx("font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>{d.v}</span>
               <span style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink2)")}>{d.sh}</span>
               <span style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink2)")}>{d.ch}</span>
-              <span><span style={{ ...sx("font:600 9.5px 'IBM Plex Mono',monospace;padding:3px 8px;border-radius:9px"), background: d.pillBg, color: d.pillC }}>{d.stTxt}</span></span>
+              <span style={sx("display:flex;align-items:center;gap:6px;min-width:0")}>
+                <span style={{ ...sx("font:600 9.5px 'IBM Plex Mono',monospace;padding:3px 8px;border-radius:9px;white-space:nowrap"), background: d.pillBg, color: d.pillC }}>{d.stTxt}</span>
+                {d.st === "fail" && (
+                  <E as="button" onClick={d.retry} title="Retry extraction" s="border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.4px;padding:2.5px 7px;border-radius:5px;cursor:pointer;white-space:nowrap" h="border:1px solid var(--alloy2);color:var(--ink)">
+                    RETRY
+                  </E>
+                )}
+              </span>
               <span style={sx("font:400 11.5px 'Instrument Sans',sans-serif;color:var(--ink2)")}>{d.rev}</span>
               <span style={sx("font:400 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{d.up}</span>
             </E>

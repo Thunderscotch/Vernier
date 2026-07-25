@@ -36,6 +36,7 @@ model Document {
   live         Boolean          @default(false)
   fileMime     String?
   srcPath      String? // the uploaded file, kept so extraction can run after the method is chosen
+  extractMethod String? // "vector" | "ocr" — which pipeline path produced this doc's OcrCache; nullable/no default so `db push` never needs a backfill (a null row just re-dispatches to OCR on cache miss, today's existing behavior, not a regression)
   imagePath    String? // rendered/normalized drawing image for the canvas background
   imageW       Int?
   imageH       Int?

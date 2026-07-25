@@ -114,6 +114,9 @@ type S = {
   winW: number;
   panelOpen: boolean;
   panelTab: "chars" | "materials";
+  // Persistent inline state for a part-mark search miss (MATERIALS tab) —
+  // was a 3.4s auto-dismiss toast, easy to miss if the user looked away.
+  partNotFound: string | null;
   // What the canvas + panel show: the normal balloon set, the detected
   // table region(s), or the detected title-block region. Per-drawing, not
   // session — reset alongside searchScope on document switch.
@@ -267,6 +270,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
     winW: 1440,
     panelOpen: false,
     panelTab: "chars",
+    partNotFound: null,
     regionScope: "balloon",
     tables: [],
     views: [],
@@ -341,6 +345,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
             reorderDrag: null,
             reorderDragViewId: null,
             panelTab: "chars",
+            partNotFound: null,
             regionScope: "balloon",
             sheet: 1,
             selId: null,
@@ -1034,6 +1039,8 @@ export default class Vernier extends React.Component<VernierProps, S> {
   goToPart(mark: string) {
     const s = this.state;
     const docId = s.activeDoc?.id || this.liveDocId;
+    // A new attempt supersedes any stale "not found" banner from a previous click.
+    this.setState({ partNotFound: null });
     // Tracked on `this`, not a bare local — a bare setInterval can neither be
     // cleared on unmount/document-switch nor deduped, so clicking a second
     // part while the first is still waiting would stack a second poller
@@ -1064,7 +1071,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const regions = detectRegions(s.ocrLines, (ad?.imageW || 1400), (ad?.imageH || 950));
     const hit = s.ocrLines.find((l) => re.test(fold(l.text)) && !inAnyRegion(l, regions));
     if (!hit) {
-      this.toast("NOT FOUND ON THE DRAWING");
+      this.setState({ partNotFound: mark });
       return;
     }
     this.scrollCanvasToPoint(hit.cx, hit.cy);
@@ -1842,6 +1849,18 @@ export default class Vernier extends React.Component<VernierProps, S> {
     this.closeUpload();
     if (id) fetch(`/api/documents/${id}`, { method: "DELETE" }).catch(() => {});
   }
+  // A "fail" row's only path forward used to be re-uploading from scratch.
+  // The original analyze pass (pages/thumbs) isn't persisted — only
+  // srcPath/fileMime survive on the Document row — so retry can't re-derive
+  // the user's original method choice; "vector" is the same reasonable
+  // default openUpload() itself starts with. Reuses the upload dialog's own
+  // tested extract/poll flow (startExtract) rather than a second copy of it.
+  retryExtract(docId: string) {
+    clearInterval(this.upT);
+    this.upDoc = docId;
+    this.setState({ upOpen: true, upFiles: [], upAnalysis: null, upMethod: "vector", upErr: null, confirmOcr: false });
+    this.startExtract();
+  }
   setUpFiles(names: string[]) {
     // No path guess here any more: the filename told us nothing true. The
     // analyze step counts the PDF's actual text and reports the real verdict.
@@ -2019,10 +2038,14 @@ export default class Vernier extends React.Component<VernierProps, S> {
             return;
           }
           if (d.st === "fail") {
-            this.toast("EXTRACTION FAILED FOR THIS DRAWING — RE-UPLOAD TO TRY AGAIN");
+            this.toast("EXTRACTION FAILED FOR THIS DRAWING — USE RETRY, OR RE-UPLOAD");
             return;
           }
           this.openDocument(d.id);
+        },
+        retry: (e: any) => {
+          e.stopPropagation(); // sits inside the row's own onClick=open
+          if (d.id) this.retryExtract(d.id);
         },
       }),
     );
@@ -2099,6 +2122,8 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const s = this.state;
     return {
       panelTab: s.panelTab,
+      partNotFound: s.partNotFound,
+      dismissPartNotFound: () => this.setState({ partNotFound: null }),
       // Keep the CHARACTERISTICS/MATERIALS tabs and the BALLOON/TABLE/TITLE
       // scope selector in sync either way this is clicked — otherwise the
       // canvas can end up highlighting a region the visible tab disagrees with.

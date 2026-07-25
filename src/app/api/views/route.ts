@@ -37,8 +37,13 @@ export async function PATCH(req: NextRequest) {
   const pageW = doc.imageW || 1400,
     pageH = doc.imageH || 950;
 
-  const rows = await Promise.all(
-    items.map(async (it) => {
+  // Validation is synchronous (bbox clamp + key derivation), so the whole
+  // batch can be built up-front and applied in ONE $transaction — the prior
+  // Promise.all had no atomicity at all (worse than the characteristics
+  // batch endpoint's own transaction): a mid-batch failure left whichever
+  // upserts had already landed applied and the rest not, no rollback.
+  const toApply = items
+    .map((it) => {
       const bbox = validateBbox(it.bbox, pageW, pageH);
       if (!bbox) return null;
       const detectionKey = computeDetectionKey(it.detectionMethod, sheet, it.anchorX, it.anchorY, it.label);
@@ -53,14 +58,20 @@ export async function PATCH(req: NextRequest) {
         anchorX: Math.round(it.anchorX),
         anchorY: Math.round(it.anchorY),
       };
-      return prisma.drawingView.upsert({
-        where: { documentId_sheet_detectionKey: { documentId, sheet, detectionKey } },
-        create: { documentId, sheet, detectionKey, confidence: 1, ...data },
-        update: data,
-      });
-    }),
-  );
-  const saved = rows.filter((r): r is NonNullable<typeof r> => r !== null);
+      return { detectionKey, data };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+  const saved = toApply.length
+    ? await prisma.$transaction(
+        toApply.map(({ detectionKey, data }) =>
+          prisma.drawingView.upsert({
+            where: { documentId_sheet_detectionKey: { documentId, sheet, detectionKey } },
+            create: { documentId, sheet, detectionKey, confidence: 1, ...data },
+            update: data,
+          }),
+        ),
+      )
+    : [];
   return NextResponse.json({
     ok: true,
     views: saved.map((r) => ({

@@ -7,6 +7,55 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-07-25 — TODOS.md triage batch (/autoplan)
+
+Ran `/autoplan` against the accumulated TODOS.md backlog (~35 items spanning a one-line
+fix to a real multi-tenant auth feature). CEO-style triage classified each item by real
+risk/effort rather than treating the request as "implement everything"; an adversarial
+Eng-review subagent then independently re-checked the proposed small batch against the
+real code and changed the picture on 3 of 8 candidates before anything was built —
+findings folded into the choices below.
+
+**Built:**
+- **Real 500 crash fixed**: `PATCH /api/characteristics` used to let ONE stale/deleted
+  id 500 the entire renumber batch (every other row's real edit failing right along
+  with it) — a `findMany` first, drop what's gone, silently.
+- **Retry UI** for a failed extraction (reuses the upload dialog's own tested
+  extract/poll flow) — plus a related un-transacted write the adversarial review caught
+  along the way (`pipeline.ts`'s `createMany` + status-update, now one `$transaction`,
+  closing a path where a retry could have duplicated rows).
+- **Vector-confidence-ceiling fix, narrowed** after the review flagged the original
+  ask (raise the ceiling for all vector extractions) as risky — it would have hidden
+  review of exactly the known-bad bare-number-as-LIN false-positive category. Ships
+  scoped to unambiguous grammar matches only.
+- **Extraction method persisted** per document (nullable column, no backfill) so a lost
+  OCR cache re-derives via the SAME method the doc was originally extracted with.
+- **Part-search zero-match**: persistent dismissible banner in MATERIALS, not a
+  3.4s-auto-dismiss toast.
+- **Two-phase offset-then-final update** for renumber (`PATCH /api/characteristics`,
+  recheck's full-mode renumber) — the adversarial review found that just "wrapping in a
+  transaction" (the original ask) does NOT make a same-batch renumber safe once
+  `@@unique([documentId,n])` eventually lands (SQLite checks UNIQUE per-statement, not
+  deferred); this closes that specific gap ahead of time. Also transactionalized
+  `PATCH /api/views`'s batch upsert (was `Promise.all`, no atomicity at all).
+
+**Deliberately NOT built this pass** (see TODOS.md for the full refined reasoning on
+each): per-user document ownership (real auth/multi-tenancy feature), the vision/
+geometry roadmap section (explicitly gated since 2026-07-16), multi-sheet rendering +
+its export-correctness bug (HIGHEST PRIORITY per TODOS.md's own framing, but currently
+dormant — no real upload in this DB has ever produced a `sheet > 1` characteristic — and
+touches 7+ files; sizing it honestly instead of quick-fixing it was itself a deliberate
+call), the `@@unique` constraint itself (the renumber code is now safe for it, the
+constraint isn't added yet — separate deliberate step), an ESLint shorthand/longhand
+guard (found already covered by an existing dev-mode runtime check in `ui.tsx` — building
+a second implementation would just risk drift), and `clusterWords`' rotation-bucketing
+tolerance (TODOS' own suggested fix doesn't actually work — needs new fixtures first).
+
+Verification: `tsc`, `vitest` (135 tests, 5 new this batch), `eslint`, `next build` all
+clean. Required a Prisma client regen for the new column — dev server (locking the query-
+engine DLL, same recurring Windows issue) stopped with the user's explicit go-ahead,
+restarted after.
+
 ## 2026-07-25 — UI clickability audit + region-detection bug fixes
 
 User-reported bugs, investigated against real uploaded documents (STR1/STR4 family) via

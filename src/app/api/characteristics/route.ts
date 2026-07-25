@@ -47,23 +47,47 @@ export async function POST(req: NextRequest) {
   return NextResponse.json(charToClient(created));
 }
 
-// Batch update — used by renumber (n) and balloon moves (balX/balY).
+// Batch update — used by renumber (n) and balloon moves (balX/balY). Client
+// state can go stale (the known "undo doesn't round-trip" gap, TODOS.md):
+// after a full re-recognize deletes machine balloons, an undo can repaint a
+// PATCH batch that still references a now-deleted id. `update()` on a
+// missing id throws P2025, and since every update shared one `$transaction`,
+// ONE stale id used to 500 the ENTIRE batch — every other row's real edit
+// (renumber, balloon move) silently failed to apply too. Drop stale ids
+// before transacting instead: this only skips a row that's already gone
+// (nothing left to update), it never masks a different failure.
 export async function PATCH(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const items: any[] = Array.isArray(body.items) ? body.items : [];
-  await prisma.$transaction(
-    items
-      .filter((it) => typeof it.id === "string")
-      .map((it) => {
-        const data: any = {};
-        if (typeof it.n === "number") data.n = it.n;
-        if (typeof it.balX === "number") data.balX = it.balX;
-        if (typeof it.balY === "number") data.balY = it.balY;
-        if (typeof it.st === "string") data.st = it.st;
-        if (typeof it.viewId === "string" || it.viewId === null) data.viewId = it.viewId;
-        if (typeof it.viewLocalN === "number" || it.viewLocalN === null) data.viewLocalN = it.viewLocalN;
-        return prisma.characteristic.update({ where: { id: it.id }, data });
-      }),
-  );
-  return NextResponse.json({ ok: true, count: items.length });
+  const withId = items.filter((it) => typeof it.id === "string");
+  const existing = await prisma.characteristic.findMany({ where: { id: { in: withId.map((it) => it.id) } }, select: { id: true } });
+  const liveIds = new Set(existing.map((c) => c.id));
+  const survivors = withId.filter((it) => liveIds.has(it.id));
+
+  const restData = (it: any) => {
+    const data: any = {};
+    if (typeof it.balX === "number") data.balX = it.balX;
+    if (typeof it.balY === "number") data.balY = it.balY;
+    if (typeof it.st === "string") data.st = it.st;
+    if (typeof it.viewId === "string" || it.viewId === null) data.viewId = it.viewId;
+    if (typeof it.viewLocalN === "number" || it.viewLocalN === null) data.viewLocalN = it.viewLocalN;
+    return data;
+  };
+
+  // A renumber batch reassigns `n` across many rows at once — a naive
+  // single-pass update can transiently write row B's new `n` while row A
+  // (elsewhere in this same batch) still holds that exact value, not yet
+  // updated. Harmless today (no unique index on `n` yet), but SQLite checks
+  // UNIQUE per-statement, not deferred — the moment one gets added
+  // (TODOS.md), a same-batch collision like this would 500 mid-transaction.
+  // Two-phase from day one: first offset every row that's getting a new `n`
+  // deep into negative territory (guaranteed not to collide with any real
+  // `n`, current or final), then a second pass writes the real values —
+  // correct regardless of whether the constraint exists yet.
+  const renumbering = survivors.filter((it) => typeof it.n === "number");
+  await prisma.$transaction([
+    ...renumbering.map((it, i) => prisma.characteristic.update({ where: { id: it.id }, data: { n: -1_000_000 - i } })),
+    ...survivors.map((it) => prisma.characteristic.update({ where: { id: it.id }, data: { ...restData(it), ...(typeof it.n === "number" ? { n: it.n } : {}) } })),
+  ]);
+  return NextResponse.json({ ok: true, count: survivors.length, skipped: withId.length - survivors.length });
 }

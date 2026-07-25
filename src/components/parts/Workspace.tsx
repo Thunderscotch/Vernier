@@ -324,6 +324,12 @@ export function renderWorkspace(v: any) {
           ) : v.panelTab === "materials" ? (
             <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:16px")}>
               {!v.tables.length && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>NO TABLE DETECTED ON THIS SHEET</div>}
+              {v.partNotFound && (
+                <div style={sx("display:flex;align-items:center;gap:10px;font:500 11px 'IBM Plex Mono',monospace;color:var(--warn-text);background:var(--warn-wash);padding:8px 10px;border-radius:5px;letter-spacing:0.3px")}>
+                  <span style={sx("flex:1")}>&ldquo;{v.partNotFound}&rdquo; NOT FOUND ON THE DRAWING</span>
+                  <E as="button" onClick={v.dismissPartNotFound} title="Dismiss" s="border:none;background:transparent;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:2px 4px">×</E>
+                </div>
+              )}
               {v.tables.map((t: any, ti: number) => (
                 <div key={ti} style={sx("border:1px solid var(--alloy);border-radius:6px;overflow:hidden")}>
                   <div style={sx("font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.6px;color:var(--ink2);background:var(--wash);padding:7px 10px;border-bottom:1px solid var(--alloy)")}>{t.title}</div>

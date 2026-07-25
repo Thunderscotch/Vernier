@@ -24,15 +24,20 @@ Deferred from the search-ballooning change (see the /autoplan review).
   (`setState({chars})`) and issues no request, but `removeChar` and recheck `mode:"full"`
   delete rows for real. After a full re-recognize, ⌘Z repaints balloons that no longer
   exist in the DB, the toast says "UNDONE", and the SAVED stamp refreshes — all false;
-  a reload shows them gone. Worse, pressing R (renumber) while phantom rows are on screen
-  PATCHes deleted ids and 500s on `P2025`. Search was deliberately built additive-only so
-  it does not sit on top of this. Fix: soft-delete/tombstone + a restore endpoint, or make
-  `doUndo` replay destructive ops to the server.
+  a reload shows them gone. The round-trip gap itself is still open: fix via
+  soft-delete/tombstone + a restore endpoint, or make `doUndo` replay destructive ops to
+  the server.
   **Surface widened (2026-07-25):** `pushUndo`/`doUndo` now also snapshot/restore
   `views` client-side, so undoing a Split/Draw/Delete/Resize repaints the canvas
   correctly — but exactly like `chars`, none of it round-trips to the server. Undoing
   after a Split leaves the split's DB rows (and any POST/PATCH/DELETE `/api/views` calls
   it made) untouched; a reload still shows the server's version, not the undone one.
+  **Partially fixed (2026-07-25):** the specific "PATCHes deleted ids and 500s on
+  `P2025`" consequence is fixed — `PATCH /api/characteristics` now does a `findMany`
+  first and silently drops ids that no longer exist instead of letting one stale id
+  500 the whole batch (every other row's real edit used to fail right along with it).
+  The underlying staleness (phantom rows still visible client-side after a destructive
+  recheck) is unchanged; this only stops it from crashing the request.
 - [ ] **Package `eng.traineddata` into the image.** It is (correctly) gitignored, so a
   container built from a clean checkout has no language model and the first OCR downloads
   ~5MB from the jsDelivr CDN inside a user request — needing egress, on every cold start
@@ -44,9 +49,20 @@ Deferred from the search-ballooning change (see the /autoplan review).
   confirmed to tolerate it (renumber updates in a loop and could transiently collide).
   **Surface widened (2026-07-25):** the same gap now also covers `DrawingView.order` and
   `Characteristic.viewLocalN` — Draw/Resize/Split/Delete are each separate client-driven
-  API calls (not wrapped in one `prisma.$transaction` per mutation, contrary to what the
-  Eng review for the geometry-cascade change recommended), so the transient-collision
-  window is wider than before, not narrower. Bump priority accordingly.
+  API calls, so the transient-collision window is wider than before, not narrower. Bump
+  priority accordingly.
+  **Real blocker found + partially fixed (2026-07-25, adversarial /autoplan Eng review):**
+  the constraint is still NOT safe to add as-is. A renumber batch reassigns `n` across
+  many rows; a naive sequential update can transiently write row B's new `n` while row A
+  (elsewhere in the same batch) still holds that value, not yet updated — SQLite checks
+  UNIQUE per-statement, not deferred, so the moment this constraint lands, an ordinary
+  reading-order swap would immediately `P2002` mid-transaction. **Fixed:** both
+  `PATCH /api/characteristics` and recheck's full-mode renumber now do a two-phase
+  update — every row getting a new `n` is first offset deep into negative territory
+  (guaranteed not to collide with any real `n`), then a second pass writes the real
+  values. This makes the renumber paths safe for the constraint whenever it lands, but
+  the constraint itself is still not added — do that as a separate, deliberate step, not
+  bundled with an unrelated change.
 - [ ] **Saved searches.** Queries are per-session. QC engineers re-type the same vendor
   patterns every sheet; named/saved searches per project or vendor template would compound.
 - [ ] **Multi-sheet search.** Both recheck and search hardcode `sheet: 1` (pre-existing);
@@ -65,11 +81,23 @@ Deferred from the vector-extraction change (see the /autoplan review).
   `isSampleDoc` so it never renders for a real upload, and is hardcoded to 2 sheets;
   `pipeline` still writes `sheet: 1`; recheck reads `doc.imagePath` only; the measure
   tool has a per-sheet scale constant; the review queue builds `#sheet-N` refs.
+  **Assessed, deliberately still deferred (2026-07-25):** checked the real dev DB —
+  every real upload in it reports `sheets: 1`, and since `pipeline`/recheck both
+  hardcode `sheet: 1`, nothing in this codebase currently produces a `sheet > 1`
+  characteristic for a real document. This gap is real but currently dormant, not a
+  live incident. Still HIGHEST PRIORITY to fix before it ships, but it touches 7+ files
+  and deserves its own scoped `/autoplan` pass, not a bundled quick-fix — sizing it
+  honestly instead of blindly building it in the same batch as small fixes was itself
+  a deliberate call this round, per user confirmation.
 - [ ] **The multi-sheet export bug is the dangerous one.** `buildBalloonedDrawingPdf`
   embeds ONE image and loops ALL characteristics with no sheet filter, so a multi-sheet
   document exports a 1-page PDF carrying every sheet's balloons at every sheet's
   coordinates. That is a plausible-looking, signable, WRONG inspection report — the worst
   artifact this product can emit. Fix before multi-sheet extraction ships.
+  Same dormancy caveat as above: not currently reachable since nothing produces
+  `sheet > 1` characteristics yet, but must land in the SAME pass as multi-sheet
+  rendering, not after — building rendering without this fix first is exactly how the
+  dangerous artifact ships.
 - [ ] **Vector extraction surfaces BOM/title-block text as dimensions.** Measured: ~24 of
   ~113 vector callouts on SC3 are kilogram weights, drawing numbers and quantities from
   the tables. `parseDrawingCallout` accepts any bare 2-5 digit number as LIN, and OCR was
@@ -77,14 +105,25 @@ Deferred from the vector-extraction change (see the /autoplan review).
   font size + page region (BOM text is 9.5pt, dimension text 11.5pt — cleanly separable).
   Do NOT gate quality on raw callout count; it rewards this regression. Build a
   hand-labelled ground truth (~89 drawing-region dims + 4 hole callouts on SC3).
-- [ ] **Extraction method is not persisted.** `getOcrLines` hardcodes `ocrLines()` on a
-  cache miss, so a vector-extracted document silently degrades to OCR if its cache is
-  lost or invalidated — different text, different boxes, no signal. Store the method per
-  document/page and re-dispatch on it.
-- [ ] **Grammar confidence caps hide the vector win.** `needs = conf < 0.95` but the
-  grammar maxes at 0.74 for a bare LIN, so every vector characteristic still lands in the
-  review queue despite being exact. Those constants were tuned for OCR uncertainty. Let
-  the extraction method raise the ceiling, or "exact extraction" never surfaces.
+  **Related fix landed from a different angle (2026-07-25):** the region-detection bug
+  batch this same day added an exclude-only fallback (a BOM table whose header can't be
+  confidently parsed is still excluded from ballooning, even with no structured capture)
+  and a border zone/grid-reference-number detector — both catch real instances of this
+  same failure class found on real documents. The font-size/page-region filter proposed
+  here is still not built; the region-exclusion fixes are a complementary safety net; a
+  BOM table whose caption itself isn't detected at all would still leak through.
+- [x] ~~**Extraction method is not persisted.**~~ Done (`2026-07-25`): `Document.
+  extractMethod` (nullable — no backfill needed, a null/legacy row keeps today's exact
+  OCR-on-miss behavior). `getOcrLines` (cache.ts) now looks up the method on a cache
+  miss and re-derives via `vectorLines` for a vector-extracted doc, falling back to OCR
+  on any failure (never a hard dependency).
+- [x] ~~**Grammar confidence caps hide the vector win.**~~ Done (`2026-07-25`), narrowed
+  per an adversarial Eng review finding: raising the ceiling blanket for vector would
+  have suppressed review of exactly the known-bad bare-number-as-LIN category above, not
+  just OCR noise. Fix instead raises confidence only for an exact read (`conf:1`) of an
+  UNAMBIGUOUS grammar match (a real symbol/unit present) — the bare-number `LIN` branch
+  is explicitly excluded regardless of read confidence, since its ambiguity is semantic
+  (real dimension vs BOM qty vs zone mark), not a reading-confidence artifact.
 - [ ] **`/Rotate` and non-zero CropBox are unhandled in the vector path.** Correct only
   because this corpus is `CropBox [0,0,...]` + `/Rotate 0` (verified). A rotated page
   would misplace every balloon. Use pdf.js's own `viewport.transform` via
@@ -108,11 +147,15 @@ Deferred from the "UI fix trio" /autoplan review (2026-07-14):
   persistent `app/layout.tsx` so navigation never remounts (and loses) workspace state.
   Workspace still has no rail entry — reachable only by opening a document, now via a
   real bookmarkable URL instead of client state.
-- [ ] **Style shorthand/longhand lint guard.** The React 19 "removing a style property
-  during rerender" warning class will recur as more DC screens are ported. Add an ESLint
-  restriction or dev-mode check that flags `s="...border:..."` combined with
-  `h=`/`f=` longhands of the same property family. (A dev-mode runtime guard inside `E`
-  was gated at the /autoplan approval — see plan file decision D3.)
+- [x] ~~**Style shorthand/longhand lint guard.**~~ **Assessed as already covered
+  (2026-07-25, adversarial /autoplan Eng review of this item):** `src/lib/ui.tsx`'s `E`
+  component already implements this exact check as a dev-mode runtime guard
+  (`SHORTHAND_LONGHANDS` + `styleMixConflicts`, `console.warn`), reusing the real `sx()`
+  parser — more accurate than a fresh static-string ESLint rule would be (it handles
+  dynamic values an AST-only rule can't). Building a parallel ESLint rule risked the two
+  implementations drifting. Not building a second one; the real remaining gap is CI-time
+  coverage independent of which components happen to render in dev — worth a lightweight
+  script/test that renders every screen once, not a new lint rule, if that gap matters.
 - [x] ~~**Test infrastructure.**~~ vitest bootstrapped (search-ballooning change);
   49 unit tests now cover the search matcher, vector extraction/clustering, region
   detection, and the lasso tool gate. Still no component/E2E tests — a smoke E2E once
@@ -134,10 +177,9 @@ Deferred from the title/table/ballooning region-split change (see the /autoplan 
 - [ ] **Tables are sheet-1-only**, matching the existing extraction scope (`ea9262a`).
   A BOM living on sheet 2 of a multi-sheet drawing is never found — bounded by the same
   multi-sheet gap already tracked above.
-- [ ] **Part-search zero-match state is a toast, not a persistent UI state.** Clicking a
-  BOM Part Mark cell with no body-region match shows "NOT FOUND ON THE DRAWING" via the
-  existing 3.4s-auto-dismiss toast. A QC engineer who looks away misses it. Consider a
-  persistent inline state in the MATERIALS tab instead.
+- [x] ~~**Part-search zero-match state is a toast, not a persistent UI state.**~~ Done
+  (`2026-07-25`): a dismissible amber banner in the MATERIALS tab (`partNotFound` state,
+  cleared on the next part click or dismissed explicitly) replaces the 3.4s toast.
 - [ ] **`regions.ts` runs client-side on every part-mark click** (recomputing title/table
   regions from the already-loaded `OcrLine[]`) rather than caching the result. Cheap today
   (a few hundred lines, one pass) but worth memoizing if tables/documents grow large.
@@ -145,21 +187,31 @@ Deferred from the title/table/ballooning region-split change (see the /autoplan 
 Deferred from the two-phase upload (analyze/extract) change + the subsequent bug-recheck
 pass (`2026-07-20`):
 
-- [ ] **No retry UI for a failed extraction.** `POST /extract`'s atomic claim now accepts
-  `status:"fail"` too (a failed run produced zero characteristics, so retrying it can never
-  duplicate anything) — but nothing in the client calls `/extract` again for an existing
-  document. A "fail" row's only path forward today is re-uploading the file from scratch.
-  Add a "Retry" action on the failed-document row that POSTs `/extract` directly (a
-  reasonable default method, since the original analyze pass — pages/thumbs — was never
-  persisted, only `srcPath`/`fileMime`).
+- [x] ~~**No retry UI for a failed extraction.**~~ Done (`2026-07-25`): a RETRY button on
+  a `"fail"` row (Documents list) reuses the upload dialog's own tested extract/poll flow
+  (`startExtract`) rather than a second copy of it, defaulting to `"vector"` method (same
+  reasonable default `openUpload()` itself starts with — the original analyze pass isn't
+  persisted, so retry can't re-derive the user's original choice). Also fixed a real gap
+  the adversarial Eng review found along the way: `pipeline.ts`'s `characteristic.
+  createMany` and the following status-update were two separate un-transacted awaits — if
+  the second failed after the first succeeded, real rows could survive under a `"fail"`
+  status, and a retry (which assumes `"fail"` means zero characteristics) would then
+  duplicate them. Now one `$transaction`.
 - [ ] **`clusterWords`' rotation bucketing is integer-degree, no tolerance.** Two words
   belonging to one rotated run whose transform angles differ by a fraction of a degree
   (floating-point noise across separate PDF text-showing operators) round into adjacent
   integer buckets and never merge, silently fragmenting one callout into two lines.
   Plausible, not confirmed against the real corpus — `vector.test.ts` now proves the
-  along/across math itself is correct at 45°, but no case yet exercises this edge. Consider
-  bucketing by a coarser tolerance (e.g. nearest 0.5°) or clustering by proximity instead of
-  exact rounding.
+  along/across math itself is correct at 45°, but no case yet exercises this edge.
+  **Refined (2026-07-25, adversarial /autoplan Eng review):** this item's own suggested
+  fix ("nearest 0.5°") does NOT actually fix the described failure — it's a FINER bucket
+  than the current integer one, so it only relocates the boundary a boundary-straddling
+  pair can fall on, it doesn't remove the boundary. The real fix is proximity/agglomerative
+  clustering (merge rotations within an epsilon of each other, no fixed grid — this item's
+  own secondary suggestion), and it needs new fixtures before landing: one boundary-noise
+  pair (the case this item describes) AND one genuinely-distinct-but-close pair (e.g. a
+  real 0° and a real 5° run) to confirm the epsilon doesn't merge those too. Not built this
+  round — needs the fixtures first, not just the algorithm change.
 
 ---
 

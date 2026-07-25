@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/db";
 import { ocrLines, type OcrLine } from "./ocr";
+import { vectorLines, analyzePdf } from "./vector";
+import { pdfRenderScale } from "./raster";
 
 // OCR is the expensive stage: it rasterizes a rotated copy and runs Tesseract
 // over the page twice (see ocr.ts). Search is iterative by nature, so re-OCRing
@@ -50,7 +52,22 @@ export async function getOcrLines(documentId: string, imagePath: string): Promis
   if (existing) return existing;
 
   const run = (async () => {
-    const lines = await ocrLines(imagePath);
+    // Extraction method is now persisted (Document.extractMethod) specifically
+    // so a cache miss re-derives the SAME kind of lines the doc was originally
+    // extracted with, instead of always silently falling back to OCR —
+    // different text, different boxes, no signal that anything changed. A
+    // legacy doc (extractMethod: null, predates this column) keeps today's
+    // exact behavior: OCR on miss.
+    const doc = await prisma.document.findUnique({ where: { id: documentId }, select: { extractMethod: true, srcPath: true, fileMime: true } });
+    const isPdf = /pdf/i.test(doc?.fileMime || "") || /\.pdf$/i.test(doc?.srcPath || "");
+    const lines =
+      doc?.extractMethod === "vector" && doc.srcPath && isPdf
+        ? await (async () => {
+            const pages = await analyzePdf(doc.srcPath!);
+            const renderScale = pages[0] ? pdfRenderScale(pages[0].widthPt) : 1;
+            return vectorLines(doc.srcPath!, 1, renderScale);
+          })().catch(() => ocrLines(imagePath)) // vector re-derivation is a best-effort match, never a hard dependency
+        : await ocrLines(imagePath);
     await putOcrLines(documentId, imagePath, lines);
     return lines;
   })();

@@ -148,11 +148,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const viewIdOf = new Map(all0.map((c) => [c.id, assignViewId(c.boxX + c.boxW / 2, c.boxY + c.boxH / 2, views, imgW, imgH)]));
       const numbering = computeNumbering(all0.map((c) => ({ id: c.id, sheet: c.sheet, x: c.boxX, y: c.boxY, viewId: viewIdOf.get(c.id) })), views);
       const numOf = new Map(numbering.map((it) => [it.id, it]));
-      for (const c of all0) {
-        const { n, viewLocalN } = numOf.get(c.id)!;
-        const viewId = viewIdOf.get(c.id) ?? null;
-        if (c.n !== n || c.viewId !== viewId || c.viewLocalN !== viewLocalN) await tx.characteristic.update({ where: { id: c.id }, data: { n, viewId, viewLocalN } });
-      }
+      const changed = all0
+        .map((c) => ({ c, n: numOf.get(c.id)!.n, viewId: viewIdOf.get(c.id) ?? null, viewLocalN: numOf.get(c.id)!.viewLocalN }))
+        .filter(({ c, n, viewId, viewLocalN }) => c.n !== n || c.viewId !== viewId || c.viewLocalN !== viewLocalN);
+      // Two-phase, same reasoning as the client's PATCH /api/characteristics:
+      // a full re-detect can reassign `n` across many rows in one pass, so a
+      // naive sequential update can transiently collide with another row's
+      // not-yet-updated `n`. Harmless without a unique constraint on `n`
+      // (none exists yet — TODOS.md), but this way the code is already
+      // correct for when one lands, not a later follow-up.
+      for (const [i, { c }] of changed.entries()) await tx.characteristic.update({ where: { id: c.id }, data: { n: -1_000_000 - i } });
+      for (const { c, n, viewId, viewLocalN } of changed) await tx.characteristic.update({ where: { id: c.id }, data: { n, viewId, viewLocalN } });
     }
 
     return { added: fresh.length, skipped: placed.length - fresh.length };

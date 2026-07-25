@@ -57,9 +57,24 @@ export function placeParsed(pairs: { l: OcrLine; p: ParsedChar }[]): PlacedCallo
         boxH: bh,
         balX: Math.max(6, boxX - 26),
         balY: Math.max(14, boxY - 4),
-        conf: Math.min(x.p.conf, Math.max(0.5, x.l.conf || x.p.conf)),
+        conf: finalConf(x.l.conf, x.p),
       };
     });
+}
+
+// The grammar's own per-branch confidence ceilings (parse.ts, all <= 0.9)
+// were tuned for OCR uncertainty — even a line read with perfect confidence
+// (vector extraction always reports conf:1, see vector.ts) still capped out
+// below the 0.95 "needs review" threshold, so an exact vector read never
+// surfaced as anything but "needs review" (TODOS.md). A max-confidence read
+// of an UNAMBIGUOUS grammar match (a real symbol/unit present) deserves that;
+// deliberately excluded: the bare-number LIN branch (parse.ts's only "type:
+// LIN", conf 0.74) — its ambiguity is semantic (a bare number could be a real
+// dimension, a BOM quantity, or a zone mark), not a reading-confidence
+// artifact, so an exact reading of an ambiguous number is still ambiguous.
+function finalConf(lineConf: number, p: ParsedChar): number {
+  if (lineConf === 1 && p.type !== "LIN") return Math.max(p.conf, 0.97);
+  return Math.min(p.conf, Math.max(0.5, lineConf || p.conf));
 }
 
 // Run the grammar over OCR lines, dropping anything that isn't a callout.
@@ -151,31 +166,39 @@ export async function runPipeline(
     const numOf = new Map(numbering.map((it) => [it.id, it]));
     const placed = withView.map((x) => ({ ...x, n: numOf.get(String(x._idx))!.n, viewLocalN: numOf.get(String(x._idx))!.viewLocalN }));
 
-    if (placed.length) {
-      await prisma.characteristic.createMany({
-        data: placed.map((x) => ({
-          documentId, n: x.n, sheet: 1, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
-          tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
-          boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
-          raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,
-        })),
-      });
-    }
-
     const needs = placed.filter((x) => x.conf < 0.95).length;
-    await prisma.document.update({
-      where: { id: documentId },
-      data: {
-        status: placed.length ? "review" : "fail",
-        statusText: placed.length ? `NEEDS REVIEW · ${needs}` : "NO CALLOUTS FOUND",
-        charCount: placed.length,
-        // sheets is set at upload from the real page count — don't clobber it
-        // back to 1 here, or a 3-sheet PDF reports "1 SHEET" after extraction.
-        imagePath: pngPath,
-        imageW: width,
-        imageH: height,
-        fileMime: opts.mime ?? null,
-      },
+    // One transaction: createMany succeeding while the status-update fails
+    // (a real, if rare, risk — a transient SQLite busy/lock) used to leave
+    // real characteristic rows behind under a Document row marked "fail" —
+    // a later Retry (which assumes "fail" means zero characteristics, per
+    // the atomic claim in extract/route.ts) would then create duplicates on
+    // top of them. Atomic now: either both land, or neither does.
+    await prisma.$transaction(async (tx) => {
+      if (placed.length) {
+        await tx.characteristic.createMany({
+          data: placed.map((x) => ({
+            documentId, n: x.n, sheet: 1, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
+            tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
+            boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
+            raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,
+          })),
+        });
+      }
+      await tx.document.update({
+        where: { id: documentId },
+        data: {
+          status: placed.length ? "review" : "fail",
+          statusText: placed.length ? `NEEDS REVIEW · ${needs}` : "NO CALLOUTS FOUND",
+          charCount: placed.length,
+          // sheets is set at upload from the real page count — don't clobber it
+          // back to 1 here, or a 3-sheet PDF reports "1 SHEET" after extraction.
+          imagePath: pngPath,
+          imageW: width,
+          imageH: height,
+          fileMime: opts.mime ?? null,
+          extractMethod: opts.method === "vector" && isPdf ? "vector" : "ocr",
+        },
+      });
     });
 
     await sleep(300);
