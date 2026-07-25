@@ -7,6 +7,57 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-07-25 — Real multi-sheet support + the dangerous export bug (/autoplan)
+
+TODOS.md's own "HIGHEST PRIORITY" item. Investigated the real code first (a dedicated
+research pass, not assumed): schema (`Document.sheets`) and the raster primitive
+(`toDrawingImage`'s `pageIndex` param) were ALREADY multi-page-capable; everything that
+actually surfaces sheets to a user — the image route, canvas dims, sheet nav, pipeline
+writes, recheck, the measure tool, the review queue, and the PDF export — was hardcoded
+to sheet 1 / the bundled sample / exactly-2-sheets across 7 real spots. User chose the
+full build over a narrower render-only slice.
+
+- New `DocumentPage` model (one row per real sheet: imagePath/imageW/imageH/widthPt/
+  heightPt) — `Document.imagePath/imageW/imageH` stay a legacy mirror of page 1 so any
+  code not yet touched keeps working. `OcrCache` becomes per-(document, page) instead of
+  per-document (composite `@@id`).
+- `pipeline.ts` loops every real page (`analyzePdf`'s own per-page info drives the loop,
+  the same info that already sets `sheets` at upload) — renders, OCRs/vector-extracts,
+  detects tables/views, and parses each page, tagging every characteristic with its REAL
+  sheet number. Numbering is one `computeNumbering` call across ALL sheets — its
+  existing `sheet`-first sort key already produces the right thing (sheet 2 continues
+  where sheet 1 left off, matching real multi-sheet inspection-report convention)
+  with no changes to numbering.ts itself.
+- `recheck` takes a real `sheet` param; `missed`/`full` only ever touch THAT sheet's
+  balloons (dedup, view detection) — `full`'s final renumber is still whole-document,
+  since changing one sheet's item count shifts the global sequence. New two-phase
+  offset-then-final update reused here for the exact same reason as the earlier TODOS.md
+  batch.
+- **The dangerous half**: `buildBalloonedDrawingPdf` used to embed ONE image and loop
+  every characteristic across the whole document with NO sheet filter — a multi-sheet
+  doc exported a 1-page PDF carrying every sheet's balloons at every sheet's coordinates,
+  burned onto sheet 1's drawing. Now one PDF page per real sheet, each embedding that
+  sheet's own image and only its own characteristics. Regression-tested
+  (`src/lib/export/pdf.test.ts`) against the real pdf-lib output (page count, not just
+  the filter logic in isolation).
+- Client: `docW()/docH()` and the measure tool's scale are now per-CURRENT-SHEET; sheet
+  nav is driven by the document's real `sheets` count for any document, not gated to the
+  sample; the review queue's per-item crop preview renders from the real per-sheet image
+  for a real doc instead of the sample-only baked SVG defs.
+- Found and fixed 3 real bugs surfaced only once sheets could genuinely vary: the
+  Reorder panel's view list, manual Draw/Resize, and `applyViewOrder` all previously
+  operated on `state.views`/`state.chars` unfiltered by sheet — reordering or drawing a
+  view on sheet 2 could have cross-matched against sheet 1's views/characteristics (box
+  coordinates are page-local pixels, so a coincidental position match across sheets is
+  meaningless, not a real one). All now correctly scoped per sheet.
+- Verified end-to-end against a real synthetic 2-page PDF (two real single-sheet
+  drawings merged, not synthetic text): 208 characteristics split 110/98 across the two
+  real sheets, contiguous global numbering, correct 2-page export — beyond the unit
+  tests, a real run of the real pipeline.
+- Verification: `tsc`, `vitest` (139 tests), `eslint`, `next build` all clean. Required a
+  second Prisma client regen this session (same recurring Windows dev-server DLL-lock
+  issue) — stopped/restarted the dev server with the user's explicit go-ahead.
+
 ## 2026-07-25 — TODOS.md triage batch (/autoplan)
 
 Ran `/autoplan` against the accumulated TODOS.md backlog (~35 items spanning a one-line

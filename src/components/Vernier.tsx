@@ -127,7 +127,7 @@ type S = {
   // per-view balloon numbering. Entering reorderMode shows them as clickable
   // canvas containers; viewSel is the user's click order (view ids),
   // separate from `multi` (balloon selection).
-  views: { id: string; label: string | null; order: number; bbox: { x0: number; y0: number; x1: number; y1: number }; anchorX: number; anchorY: number; detectionMethod: string; confidence: number }[];
+  views: { id: string; sheet: number; label: string | null; order: number; bbox: { x0: number; y0: number; x1: number; y1: number }; anchorX: number; anchorY: number; detectionMethod: string; confidence: number }[];
   reorderMode: boolean;
   viewSel: string[];
   viewHov: string | null;
@@ -153,7 +153,21 @@ type S = {
   sessionUser: { name: string; role: string; initials: string } | null;
   onboarded: boolean;
   hasUploads: boolean;
-  activeDoc: { id: string; drgNo: string; title: string; revision?: string; sheets: number; isSample: boolean; hasImage: boolean; imageW: number; imageH: number } | null;
+  activeDoc: {
+    id: string;
+    drgNo: string;
+    title: string;
+    revision?: string;
+    sheets: number;
+    isSample: boolean;
+    hasImage: boolean;
+    imageW: number;
+    imageH: number;
+    // Real per-sheet dims for a multi-sheet upload — sheet 1 falls back to
+    // imageW/imageH above when empty (pre-multi-sheet doc, or the bundled
+    // sample, which renders via baked-in SVG defs and is never in this list).
+    pages: { page: number; imageW: number; imageH: number; widthPt: number | null }[];
+  } | null;
 };
 
 const ROLE_LABEL: Record<string, string> = { "QC ENGINEER": "QC Engineer", REVIEWER: "Reviewer", ADMIN: "Admin" };
@@ -296,11 +310,27 @@ export default class Vernier extends React.Component<VernierProps, S> {
     activeDoc: null,
   };
 
+  // Real per-CURRENT-SHEET dims — different sheets of the same document can
+  // be different physical page sizes. Falls back to the document-level
+  // mirror (sheet 1 / a legacy or sample doc with no per-page rows).
   docW() {
-    return this.state.activeDoc?.imageW || 1400;
+    const ad = this.state.activeDoc;
+    return ad?.pages.find((p) => p.page === this.state.sheet)?.imageW || ad?.imageW || 1400;
   }
   docH() {
-    return this.state.activeDoc?.imageH || 950;
+    const ad = this.state.activeDoc;
+    return ad?.pages.find((p) => p.page === this.state.sheet)?.imageH || ad?.imageH || 950;
+  }
+  // Real per-page mm-per-pixel, when known — derived from the PDF's own
+  // physical page width in points (a real, deterministic calibration, not a
+  // guess) for the CURRENT sheet. `null` for a raster/scanned upload with no
+  // known real-world page size — the measure tool then shows raw px instead
+  // of a fabricated mm value (this replaced a hardcoded 0.5/0.1 ternary keyed
+  // off sheet number that was never a real calibration for any document).
+  mmPerPx(): number | null {
+    const page = this.state.activeDoc?.pages.find((p) => p.page === this.state.sheet);
+    if (!page?.widthPt) return null;
+    return (page.widthPt * 0.352778) / this.docW();
   }
   // Opening a document is just a navigation — the URL change is what drives
   // hydrateDoc (via componentDidMount/componentDidUpdate watching props.docId).
@@ -333,7 +363,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
         this.liveDocId = d.id;
         this.setState(
           {
-            activeDoc: { id: d.id, drgNo: d.drgNo, title: d.title, revision: d.revision, sheets: d.sheets, isSample: !!d.isSample, hasImage: !!d.hasImage, imageW: d.imageW || 1400, imageH: d.imageH || 950 },
+            activeDoc: { id: d.id, drgNo: d.drgNo, title: d.title, revision: d.revision, sheets: d.sheets, isSample: !!d.isSample, hasImage: !!d.hasImage, imageW: d.imageW || 1400, imageH: d.imageH || 950, pages: Array.isArray(d.pages) ? d.pages : [] },
             chars: d.chars || [],
             tables: d.tables || [],
             views: d.views || [],
@@ -567,7 +597,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
   }
   visible() {
     const s = this.state;
-    const list = s.chars.filter((c) =>
+    const list = s.chars.filter((c) => c.sheet === s.sheet).filter((c) =>
       s.filter === "all"
         ? true
         : s.filter === "needs"
@@ -855,7 +885,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
     fetch(`/api/documents/${id}/recheck`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, sheet: this.state.sheet }),
     })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .then((data) => {
@@ -894,15 +924,20 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const lines = s.ocrLines.filter((l) => inBbox(l.cx, l.cy, bbox)).map((l) => l.text);
     return { bbox, lines };
   }
-  // The effective view list for the reorder UI: server-persisted views if any
-  // exist, else views computed live from cached OCR lines (a document whose
-  // extraction predates this feature has none persisted yet — this lets the
-  // reorder UI still work off already-loaded OCR, same as titleRegionInfo).
+  // The effective view list for the reorder UI, scoped to the CURRENT SHEET
+  // only — server-persisted views if any exist for this sheet, else views
+  // computed live from cached OCR lines (a document whose extraction
+  // predates this feature has none persisted yet — this lets the reorder UI
+  // still work off already-loaded OCR, same as titleRegionInfo). `s.ocrLines`
+  // is itself always just the current sheet's lines (reloaded on sheet
+  // switch — see setSheet), so the live-detected fallback never needs its
+  // own sheet filter.
   liveViews(): S["views"] {
     const s = this.state;
-    if (s.views.length) return s.views;
+    const thisSheet = s.views.filter((v) => v.sheet === s.sheet);
+    if (thisSheet.length) return thisSheet;
     if (!s.ocrLines) return [];
-    return detectViews(s.ocrLines, this.docW(), this.docH()).map((v, i) => ({ ...v, order: i }));
+    return detectViews(s.ocrLines, this.docW(), this.docH()).map((v, i) => ({ ...v, sheet: s.sheet, order: i }));
   }
   // Reorder mode owns the canvas exclusively while active (see
   // resolveCanvasAction/onSvgDown) — snapshot the main tool on entry and
@@ -933,24 +968,37 @@ export default class Vernier extends React.Component<VernierProps, S> {
   applyViewOrder() {
     const s = this.state;
     const id = s.activeDoc?.id || this.liveDocId;
-    const all = this.liveViews();
+    const all = this.liveViews(); // already scoped to the current sheet
     if (!id || all.length < 2) return;
     const rest = all.filter((v) => !s.viewSel.includes(v.id)).sort((a, b) => a.order - b.order);
     const ordered = [...s.viewSel.map((vid) => all.find((v) => v.id === vid)!), ...rest];
     const items = ordered.map((v, i) => ({ label: v.label, detectionMethod: v.detectionMethod, bbox: v.bbox, anchorX: v.anchorX, anchorY: v.anchorY, order: i }));
-    fetch("/api/views", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: id, sheet: 1, items }) })
+    const sheet = s.sheet;
+    fetch("/api/views", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: id, sheet, items }) })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .then((res) => {
-        const persisted: S["views"] = res.views || [];
-        const withView = this.state.chars.map((c) => ({ ...c, viewId: assignViewId(c.box[0] + c.box[2] / 2, c.box[1] + c.box[3] / 2, persisted, this.docW(), this.docH()) }));
-        const viewOrders = persisted.map((v) => ({ id: v.id, order: v.order }));
+        const persistedThisSheet: S["views"] = (res.views || []).map((v: any) => ({ ...v, sheet }));
+        // Only THIS SHEET's chars get their viewId recomputed — a different
+        // sheet's view membership must never change just because this
+        // sheet's views were reordered (box coordinates are page-local
+        // pixels: a char from another sheet matching one of these bboxes by
+        // coincidence would be a cross-sheet mismatch, not a real one).
+        const withView = this.state.chars.map((c) =>
+          c.sheet === sheet ? { ...c, viewId: assignViewId(c.box[0] + c.box[2] / 2, c.box[1] + c.box[3] / 2, persistedThisSheet, this.docW(), this.docH()) } : c,
+        );
+        const nextViews = [...s.views.filter((v) => v.sheet !== sheet), ...persistedThisSheet];
+        const viewOrders = nextViews.map((v) => ({ id: v.id, order: v.order }));
+        // Numbering is still computed over the WHOLE document (every sheet) —
+        // computeNumbering's own sort groups by `sheet` first, so reordering
+        // this sheet's views only ever permutes numbers WITHIN this sheet's
+        // own block, never another sheet's.
         const numbering = computeNumbering(withView.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })), viewOrders);
         const numOf = new Map(numbering.map((it) => [it.id, it]));
         const nextChars = withView.map((c) => {
           const it = numOf.get(c.id);
           return it ? { ...c, n: it.n, viewLocalN: it.viewLocalN } : c;
         });
-        this.setState({ chars: nextChars, views: persisted, reorderMode: false, viewSel: [], tool: (this.state.preReorderTool as any) || "select", preReorderTool: null, reorderTool: null });
+        this.setState({ chars: nextChars, views: nextViews, reorderMode: false, viewSel: [], tool: (this.state.preReorderTool as any) || "select", preReorderTool: null, reorderTool: null });
         this.apiSend("/api/characteristics", "PATCH", { items: nextChars.map((c) => ({ id: c.id, n: c.n, viewId: c.viewId, viewLocalN: c.viewLocalN })) });
         this.toast("RENUMBERED BY VIEW");
       })
@@ -960,35 +1008,67 @@ export default class Vernier extends React.Component<VernierProps, S> {
   // canvas highlight update as you type, with no request per keystroke. On a
   // cache miss the server hands back a job instead of blocking, and we poll it
   // with the same progress machinery the upload flow uses.
+  // Switching sheets is switching what `ocrLines` even means (a different
+  // page's text) — clear it and reset the ephemeral per-sheet UI state
+  // (search/reorder/scope) so nothing from the sheet just left over lingers
+  // on the one just opened. `chars`/`views`/`tables` stay as-is (already
+  // loaded for the whole document; sheet-filtering happens at render time in
+  // visible()/buildOverlay()/liveViews()).
+  setSheet(sheet: number) {
+    if (sheet === this.state.sheet || sheet < 1) return;
+    clearInterval(this.ocrT);
+    clearInterval(this.goToPartT);
+    this.setState({
+      sheet,
+      ocrLines: null,
+      ocrWarming: false,
+      selId: null,
+      multi: [],
+      editId: null,
+      reorderMode: false,
+      viewSel: [],
+      viewHov: null,
+      reorderTool: null,
+      preReorderTool: null,
+      reorderDrag: null,
+      reorderDragViewId: null,
+      partNotFound: null,
+      regionScope: "balloon",
+      searchOpen: false,
+      searchQ: "",
+      searchOnly: false,
+    });
+  }
   loadOcrLines() {
     const id = this.state.activeDoc?.id || this.liveDocId;
+    const sheet = this.state.sheet;
     if (!id || this.state.ocrLines || this.state.ocrWarming) return;
     this.setState({ ocrWarming: true });
-    fetch(`/api/documents/${id}/ocr`)
+    fetch(`/api/documents/${id}/ocr?page=${sheet}`)
       .then((r) => (r.ok || r.status === 202 ? r.json() : Promise.reject(r)))
       .then((d) => {
-        // The user may have switched documents while this request was in
-        // flight — clearing the poll interval on openDocument doesn't stop a
-        // fetch already dispatched. Without this check, a stale response
-        // writes the WRONG document's OCR lines into the current state.
-        if ((this.state.activeDoc?.id || this.liveDocId) !== id) return;
+        // The user may have switched documents OR sheets while this request
+        // was in flight — clearing the poll interval on openDocument/setSheet
+        // doesn't stop a fetch already dispatched. Without this check, a
+        // stale response writes the WRONG document/sheet's OCR lines in.
+        if ((this.state.activeDoc?.id || this.liveDocId) !== id || this.state.sheet !== sheet) return;
         if (d.ready && Array.isArray(d.lines)) {
           this.setState({ ocrLines: d.lines, ocrWarming: false });
         } else if (d.jobId) {
-          this.pollOcrJob(d.jobId, id);
+          this.pollOcrJob(d.jobId, id, sheet);
         } else {
           this.setState({ ocrWarming: false });
         }
       })
       .catch(() => {
-        if ((this.state.activeDoc?.id || this.liveDocId) !== id) return;
+        if ((this.state.activeDoc?.id || this.liveDocId) !== id || this.state.sheet !== sheet) return;
         this.setState({ ocrWarming: false });
         this.toast("COULD NOT READ THE SHEET");
       });
   }
-  pollOcrJob(jobId: string, docId: string) {
+  pollOcrJob(jobId: string, docId: string, sheet: number) {
     clearInterval(this.ocrT);
-    const stale = () => (this.state.activeDoc?.id || this.liveDocId) !== docId;
+    const stale = () => (this.state.activeDoc?.id || this.liveDocId) !== docId || this.state.sheet !== sheet;
     this.ocrT = setInterval(() => {
       if (stale()) {
         clearInterval(this.ocrT);
@@ -1000,7 +1080,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
           if (stale()) return;
           if (j.status === "done") {
             clearInterval(this.ocrT);
-            fetch(`/api/documents/${docId}/ocr`)
+            fetch(`/api/documents/${docId}/ocr?page=${sheet}`)
               .then((r) => r.json())
               .then((d) => {
                 if (stale()) return;
@@ -1086,7 +1166,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
     fetch(`/api/documents/${id}/recheck`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "search", query, scope: this.state.searchScope }),
+      body: JSON.stringify({ mode: "search", query, scope: this.state.searchScope, sheet: this.state.sheet }),
     })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .then((data) => {
@@ -1383,8 +1463,11 @@ export default class Vernier extends React.Component<VernierProps, S> {
   // overlaps an existing (different) view replaces it rather than coexisting
   // ambiguously — a container can't have two conflicting identities for the
   // same drawn area.
-  replaceOverlappingViews(bbox: { x0: number; y0: number; x1: number; y1: number }, excludeId: string) {
-    const toRemove = this.state.views.filter((v) => v.id !== excludeId && this.bboxOverlapFraction(bbox, v.bbox) > 0.3);
+  // Bbox coordinates are page-local pixels — an overlap check across
+  // different sheets is meaningless, so this only ever compares views on the
+  // SAME sheet as the one being drawn/resized.
+  replaceOverlappingViews(bbox: { x0: number; y0: number; x1: number; y1: number }, excludeId: string, sheet: number) {
+    const toRemove = this.state.views.filter((v) => v.id !== excludeId && v.sheet === sheet && this.bboxOverlapFraction(bbox, v.bbox) > 0.3);
     if (!toRemove.length) return;
     this.setState((prev) => ({ views: prev.views.filter((v) => !toRemove.some((r) => r.id === v.id)) }));
     toRemove.forEach((v) => fetch(`/api/views/${v.id}`, { method: "DELETE" }).catch(() => {}));
@@ -1392,13 +1475,14 @@ export default class Vernier extends React.Component<VernierProps, S> {
   drawView(a: { x1: number; y1: number; x2: number; y2: number }) {
     const docId = this.state.activeDoc?.id || this.liveDocId;
     if (!docId) return;
+    const sheet = this.state.sheet;
     const bbox = { x0: Math.min(a.x1, a.x2), y0: Math.min(a.y1, a.y2), x1: Math.max(a.x1, a.x2), y1: Math.max(a.y1, a.y2) };
     const id = "view" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const order = this.state.views.length;
-    const optimistic: S["views"][number] = { id, label: null, order, bbox, anchorX: (bbox.x0 + bbox.x1) / 2, anchorY: (bbox.y0 + bbox.y1) / 2, detectionMethod: "manual", confidence: 1 };
+    const order = this.state.views.filter((v) => v.sheet === sheet).length;
+    const optimistic: S["views"][number] = { id, sheet, label: null, order, bbox, anchorX: (bbox.x0 + bbox.x1) / 2, anchorY: (bbox.y0 + bbox.y1) / 2, detectionMethod: "manual", confidence: 1 };
     this.setState((prev) => ({ views: [...prev.views, optimistic] }));
-    this.replaceOverlappingViews(bbox, id);
-    fetch("/api/views", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: docId, sheet: 1, id, bbox, order }) })
+    this.replaceOverlappingViews(bbox, id, sheet);
+    fetch("/api/views", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: docId, sheet, id, bbox, order }) })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .catch(() => {
         this.setState((prev) => ({ views: prev.views.filter((v) => v.id !== id) }));
@@ -1410,10 +1494,11 @@ export default class Vernier extends React.Component<VernierProps, S> {
     fetch(`/api/views/${id}`, { method: "DELETE" }).catch(() => {});
   }
   resizeView(id: string, bbox: { x0: number; y0: number; x1: number; y1: number }) {
+    const sheet = this.state.views.find((v) => v.id === id)?.sheet ?? this.state.sheet;
     this.setState((prev) => ({
       views: prev.views.map((v) => (v.id === id ? { ...v, bbox, anchorX: (bbox.x0 + bbox.x1) / 2, anchorY: (bbox.y0 + bbox.y1) / 2, detectionMethod: "manual", confidence: 1 } : v)),
     }));
-    this.replaceOverlappingViews(bbox, id);
+    this.replaceOverlappingViews(bbox, id, sheet);
     fetch(`/api/views/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "resize", bbox }) }).catch(() => this.toast("COULD NOT SAVE RESIZE"));
   }
   startResizeView(v: S["views"][number], e: React.MouseEvent) {
@@ -1590,11 +1675,13 @@ export default class Vernier extends React.Component<VernierProps, S> {
     });
     if (!opts.static && s.measure) {
       const m = s.measure;
-      const mm = (Math.hypot(m.x2 - m.x1, m.y2 - m.y1) * (s.sheet === 1 ? 0.5 : 0.1)).toFixed(1);
+      const px = Math.hypot(m.x2 - m.x1, m.y2 - m.y1);
+      const scale = this.mmPerPx();
+      const label = scale != null ? (px * scale).toFixed(1) + " mm" : Math.round(px) + " px";
       els.push(E("line", { key: "me", x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2, stroke: "#2456A6", strokeWidth: 1.6, strokeDasharray: "7 4" }));
       els.push(E("circle", { key: "me1", cx: m.x1, cy: m.y1, r: 3.5, fill: "#2456A6" }));
       els.push(E("circle", { key: "me2", cx: m.x2, cy: m.y2, r: 3.5, fill: "#2456A6" }));
-      els.push(E("g", { key: "mel" }, [E("rect", { key: "r", x: (m.x1 + m.x2) / 2 - 38, y: (m.y1 + m.y2) / 2 - 30, width: 76, height: 22, rx: 4, fill: "#10161B" }), E("text", { key: "t", x: (m.x1 + m.x2) / 2, y: (m.y1 + m.y2) / 2 - 15, textAnchor: "middle", fill: "#FFFFFF", style: { font: "500 12px 'IBM Plex Mono',monospace" } }, mm + " mm")]));
+      els.push(E("g", { key: "mel" }, [E("rect", { key: "r", x: (m.x1 + m.x2) / 2 - 38, y: (m.y1 + m.y2) / 2 - 30, width: 76, height: 22, rx: 4, fill: "#10161B" }), E("text", { key: "t", x: (m.x1 + m.x2) / 2, y: (m.y1 + m.y2) / 2 - 15, textAnchor: "middle", fill: "#FFFFFF", style: { font: "500 12px 'IBM Plex Mono',monospace" } }, label)]));
     }
     // Live search preview: show WHERE the matches are before anything is
     // written. Dashed blue, deliberately unlike a committed orange balloon.
@@ -1724,22 +1811,38 @@ export default class Vernier extends React.Component<VernierProps, S> {
 
   queueItems() {
     const s = this.state;
+    const ad = s.activeDoc;
+    // The sample doc's crop preview reuses its own baked-in `#sheet-N` SVG
+    // defs (via <use>) — those never existed for a real upload, which
+    // instead crops from its actual per-sheet raster image (via <image>,
+    // same mechanism the main canvas already uses). A real multi-sheet doc's
+    // queue can span several sheets at once, so each item needs ITS OWN
+    // sheet's image + dims, not just whichever sheet happens to be open.
+    const isSample = !ad || ad.isSample;
+    const workSheets = ad?.sheets || 1;
     const spw = s.chars
       .filter((c) => this.needs(c))
       .sort((a, b) => a.conf - b.conf)
-      .map((c) => ({
-        key: "s:" + c.id,
-        id: c.id,
-        vb: c.box[0] - 52 + " " + (c.box[1] - 38) + " " + (c.box[2] + 104) + " " + (c.box[3] + 76),
-        ref: "#sheet-" + c.sheet,
-        doc: "SPW-2214-A",
-        zone: c.zone + (c.sheet === 2 ? " · S2" : ""),
-        type: c.type,
-        val: c.raw && c.conf < 0.8 ? c.raw : this.disp(c),
-        mismatch: !!(c.raw && c.conf < 0.8),
-        conf: c.conf,
-        isPh: false,
-      }));
+      .map((c) => {
+        const page = ad?.pages.find((p) => p.page === c.sheet);
+        return {
+          key: "s:" + c.id,
+          id: c.id,
+          vb: c.box[0] - 52 + " " + (c.box[1] - 38) + " " + (c.box[2] + 104) + " " + (c.box[3] + 76),
+          isSample,
+          ref: isSample ? "#sheet-" + c.sheet : "",
+          imgHref: !isSample && ad ? `/api/documents/${ad.id}/image?page=${c.sheet}` : "",
+          imgW: page?.imageW || ad?.imageW || 1400,
+          imgH: page?.imageH || ad?.imageH || 950,
+          doc: ad?.drgNo || "SPW-2214-A",
+          zone: c.zone + (workSheets > 1 ? ` · S${c.sheet}` : ""),
+          type: c.type,
+          val: c.raw && c.conf < 0.8 ? c.raw : this.disp(c),
+          mismatch: !!(c.raw && c.conf < 0.8),
+          conf: c.conf,
+          isPh: false,
+        };
+      });
     // Review queue = the loaded document's low-confidence characteristics.
     return spw;
   }
@@ -2212,8 +2315,8 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const isMobile = winW < 680;
     const effMin = s.railMin || isNarrow;
     const ad = s.activeDoc;
-    const docW = ad?.imageW || 1400;
-    const docH = ad?.imageH || 950;
+    const docW = this.docW(); // per-CURRENT-SHEET dims — see the method's own comment
+    const docH = this.docH();
     const isSampleDoc = !ad || ad.isSample;
     const A = "var(--blue-wash)";
     const railBg: any = {};
@@ -2228,6 +2331,14 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const vDone = s.chars.filter((c) => c.st === "verified").length;
     const needsN = s.chars.filter((c) => this.needs(c)).length;
     const editedN = s.chars.filter((c) => c.st === "edited").length;
+    // Sheet-scoped counterparts for the panel's filter chips — those chips
+    // filter `rows` (already sheet-scoped, see visible()), so their own
+    // counts must match what's actually shown, not the whole document's.
+    const sheetChars = s.chars.filter((c) => c.sheet === s.sheet);
+    const sheetCharCount = sheetChars.length;
+    const sheetNeedsN = sheetChars.filter((c) => this.needs(c)).length;
+    const sheetEditedN = sheetChars.filter((c) => c.st === "edited").length;
+    const sheetVerifiedN = sheetChars.filter((c) => c.st === "verified").length;
     const avgConf = s.chars.length ? Math.round((s.chars.reduce((a, c) => a + c.conf, 0) / s.chars.length) * 1000) / 10 : 0;
     const primaryNo = ad?.drgNo || (s.docsData || []).find((d: any) => d.id === this.liveDocId)?.no || "";
     const stMap: Record<string, string[]> = { verified: ["✓", "var(--pass)", "verified"], edited: ["✎", "var(--blue)", "edited"], auto: ["●", "var(--ink4)", "auto"] };
@@ -2471,7 +2582,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       docH,
       isSampleDoc,
       hasDoc: !!ad,
-      canvasImageUrl: ad?.hasImage ? `/api/documents/${ad.id}/image` : null,
+      canvasImageUrl: ad?.hasImage ? `/api/documents/${ad.id}/image?page=${s.sheet}` : null,
       canRecheck: !!(ad && ad.hasImage),
       rechecking: s.rechecking,
       recheckMissed: () => this.recheck("missed"),
@@ -2485,15 +2596,19 @@ export default class Vernier extends React.Component<VernierProps, S> {
       backToDoc: ad ? { drgNo: ad.drgNo, run: () => this.openDocument(ad.id) } : null,
       workTitle: ad?.title || "Bearing Housing Flange",
       workRev: ad?.revision || "REV C",
-      workSheets: ad?.sheets || 2,
+      workSheets: ad?.sheets || (isSampleDoc ? 2 : 1),
       sheet1Show: isSampleDoc && s.sheet === 1,
       sheet2Show: isSampleDoc && s.sheet === 2,
       overlay: this.buildOverlay({}),
       rows,
-      cAll: String(s.chars.length),
-      cNeeds: String(needsN),
-      cEdited: String(editedN),
-      cVerified: String(vDone),
+      // Chip counts describe THIS SHEET's rows (they filter `rows` below) —
+      // deliberately separate from needsN/editedN/vDone, which stay
+      // whole-document (the toolbar's overall verify progress and "Verify
+      // all" action operate across every sheet, not just the one showing).
+      cAll: String(sheetCharCount),
+      cNeeds: String(sheetNeedsN),
+      cEdited: String(sheetEditedN),
+      cVerified: String(sheetVerifiedN),
       setFilter: {
         all: () => this.setState({ filter: "all" }),
         needs: () => this.setState({ filter: "needs" }),
@@ -2575,9 +2690,9 @@ export default class Vernier extends React.Component<VernierProps, S> {
       vaBg: needsN > 0 ? "var(--panel)" : "#F25C05",
       vaC: needsN > 0 ? "var(--warn-text)" : "#FFFFFF",
       vaBorder: needsN > 0 ? "1.5px solid var(--warn)" : "none",
-      prevSheet: () => this.setState({ sheet: Math.max(1, s.sheet - 1) }),
-      nextSheet: () => this.setState({ sheet: Math.min(2, s.sheet + 1) }),
-      sheetLabel: "SHEET " + s.sheet + "/2",
+      prevSheet: () => this.setSheet(Math.max(1, s.sheet - 1)),
+      nextSheet: () => this.setSheet(Math.min(ad?.sheets || 1, s.sheet + 1)),
+      sheetLabel: "SHEET " + s.sheet + "/" + (ad?.sheets || 1),
       setView,
       viewBg,
       viewC,

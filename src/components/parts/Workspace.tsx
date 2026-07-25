@@ -160,7 +160,7 @@ export function renderWorkspace(v: any) {
 
           {/* bottom status bar — contained to the preview (canvas) area only */}
           <div style={sx("height:36px;flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:0 12px;background:var(--panel);border-top:1px solid var(--alloy);font:500 11px 'IBM Plex Mono',monospace;color:var(--ink2)")}>
-            {v.isSampleDoc && (
+            {v.workSheets > 1 && (
               <>
                 <div style={sx("display:flex;align-items:center;gap:4px;flex:0 0 auto")}>
                   <E as="button" onClick={v.prevSheet} s="border:none;background:transparent;cursor:pointer;color:var(--ink2);font-size:14px;padding:2px 6px;border-radius:4px" h="background:var(--wash);color:var(--ink)">‹</E>

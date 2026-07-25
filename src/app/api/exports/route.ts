@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
@@ -35,6 +34,7 @@ export async function POST(req: NextRequest) {
       (await prisma.document.findFirst({ where: { live: true } }));
   if (!doc) return NextResponse.json({ error: "no document" }, { status: 400 });
   const chars = await prisma.characteristic.findMany({ where: { documentId: doc.id }, orderBy: [{ sheet: "asc" }, { n: "asc" }] });
+  const pages = await prisma.documentPage.findMany({ where: { documentId: doc.id }, orderBy: { page: "asc" } });
 
   let buf: Buffer;
   let fileName: string;
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
     // filename/label from the branch actually taken — never from the flag
     // alone (a stale balloons:false must not mislabel a table export).
     const drawingNoBalloons = !!doc.imagePath && body.balloons === false;
-    buf = doc.imagePath ? await buildBalloonedDrawingPdf(doc, chars, { balloons: body.balloons }) : await buildInspectionPdf(doc, chars, "Ballooned PDF");
+    buf = doc.imagePath ? await buildBalloonedDrawingPdf(doc, chars, pages, { balloons: body.balloons }) : await buildInspectionPdf(doc, chars, "Ballooned PDF");
     fileName = drawingNoBalloons ? `${doc.drgNo}_drawing.pdf` : `${doc.drgNo}_ballooned.pdf`;
     label = drawingNoBalloons ? "Drawing PDF" : "Ballooned PDF";
   }

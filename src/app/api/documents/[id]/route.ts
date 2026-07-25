@@ -14,6 +14,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       chars: { orderBy: [{ sheet: "asc" }, { n: "asc" }] },
       tables: { orderBy: { createdAt: "asc" } },
       views: { orderBy: { order: "asc" } },
+      pages: { orderBy: { page: "asc" } },
     },
   });
   if (!doc) return NextResponse.json({ error: "not found" }, { status: 404 });
@@ -31,10 +32,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     hasImage: !!doc.imagePath,
     imageW: doc.imageW ?? null,
     imageH: doc.imageH ?? null,
+    // Real per-sheet dims — sheet 1 falls back to the doc-level mirror above
+    // when no DocumentPage rows exist yet (pre-multi-sheet doc, or the
+    // bundled sample, which is never in this table at all).
+    pages: doc.pages.map((p) => ({ page: p.page, imageW: p.imageW, imageH: p.imageH, widthPt: p.widthPt ?? null })),
     chars: doc.chars.map(charToClient),
     tables: doc.tables.map((t) => ({ title: t.title, headers: JSON.parse(t.headers), rows: JSON.parse(t.rows), bbox: JSON.parse(t.bbox) })),
     views: doc.views.map((v) => ({
       id: v.id,
+      sheet: v.sheet,
       label: v.label,
       order: v.order,
       bbox: { x0: v.bboxX, y0: v.bboxY, x1: v.bboxX + v.bboxW, y1: v.bboxY + v.bboxH },

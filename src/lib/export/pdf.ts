@@ -3,37 +3,55 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { nominal } from "@/lib/characteristic";
 import { readFileBuf } from "@/lib/storage";
 
+export type DrawingPage = { page: number; imagePath: string; imageW: number; imageH: number };
+
 // Drawing PDF for uploaded docs: the drawing image, with the balloons +
 // leader lines burned in exactly as reviewed on the canvas when
 // opts.balloons is true (default), or the clean drawing when false.
-export async function buildBalloonedDrawingPdf(doc: any, chars: any[], opts: { balloons?: boolean } = {}): Promise<Buffer> {
+//
+// One PDF page PER REAL SHEET, each embedding THAT sheet's own image and
+// drawing ONLY the characteristics whose `sheet` matches it. Real bug this
+// fixed: this used to embed a single image (doc.imagePath, sheet 1 only) and
+// loop EVERY characteristic across the whole document with no sheet filter —
+// a multi-sheet document exported a 1-page PDF carrying every sheet's
+// balloons at every sheet's coordinates, burned onto sheet 1's drawing. A
+// plausible-looking, signable, WRONG inspection report. `pages` empty (a doc
+// extracted before multi-sheet support, or the bundled sample) falls back to
+// a single synthetic page from `doc.imagePath/imageW/imageH` — identical to
+// this function's old single-page behavior.
+export async function buildBalloonedDrawingPdf(doc: any, chars: any[], pages: DrawingPage[], opts: { balloons?: boolean } = {}): Promise<Buffer> {
   const withBalloons = opts.balloons !== false;
   const pdf = await PDFDocument.create();
-  const bytes = await readFileBuf(doc.imagePath);
-  const png = await pdf.embedPng(new Uint8Array(bytes));
-  const iw = doc.imageW || png.width;
-  const ih = doc.imageH || png.height;
-  const scale = Math.min(1, 1600 / iw);
-  const pw = iw * scale;
-  const ph = ih * scale;
-  const page = pdf.addPage([pw, ph]);
-  page.drawImage(png, { x: 0, y: 0, width: pw, height: ph });
+  const realPages: DrawingPage[] = pages.length ? pages : [{ page: 1, imagePath: doc.imagePath, imageW: doc.imageW || 0, imageH: doc.imageH || 0 }];
 
-  if (!withBalloons) return Buffer.from(await pdf.save());
-
-  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const font = withBalloons ? await pdf.embedFont(StandardFonts.HelveticaBold) : null;
   const orange = rgb(0.949, 0.361, 0.02);
   const ink = rgb(0.06, 0.09, 0.11);
-  for (const c of chars) {
-    const bx = c.balX * scale;
-    const by = ph - c.balY * scale; // pdf origin is bottom-left
-    const tx = (c.boxX + c.boxW / 2) * scale;
-    const ty = ph - (c.boxY + c.boxH / 2) * scale;
-    if (Math.hypot(tx - bx, ty - by) > 14) page.drawLine({ start: { x: bx, y: by }, end: { x: tx, y: ty }, thickness: 1, color: orange });
-    page.drawCircle({ x: bx, y: by, size: 11, color: rgb(1, 1, 1), borderColor: orange, borderWidth: 1.6 });
-    const label = String(c.n);
-    const size = 9;
-    page.drawText(label, { x: bx - font.widthOfTextAtSize(label, size) / 2, y: by - size / 2.6, size, font, color: ink });
+
+  for (const p of realPages) {
+    const bytes = await readFileBuf(p.imagePath);
+    const png = await pdf.embedPng(new Uint8Array(bytes));
+    const iw = p.imageW || png.width;
+    const ih = p.imageH || png.height;
+    const scale = Math.min(1, 1600 / iw);
+    const pw = iw * scale;
+    const ph = ih * scale;
+    const pdfPage = pdf.addPage([pw, ph]);
+    pdfPage.drawImage(png, { x: 0, y: 0, width: pw, height: ph });
+
+    if (!withBalloons || !font) continue;
+    for (const c of chars) {
+      if (c.sheet !== p.page) continue;
+      const bx = c.balX * scale;
+      const by = ph - c.balY * scale; // pdf origin is bottom-left
+      const tx = (c.boxX + c.boxW / 2) * scale;
+      const ty = ph - (c.boxY + c.boxH / 2) * scale;
+      if (Math.hypot(tx - bx, ty - by) > 14) pdfPage.drawLine({ start: { x: bx, y: by }, end: { x: tx, y: ty }, thickness: 1, color: orange });
+      pdfPage.drawCircle({ x: bx, y: by, size: 11, color: rgb(1, 1, 1), borderColor: orange, borderWidth: 1.6 });
+      const label = String(c.n);
+      const size = 9;
+      pdfPage.drawText(label, { x: bx - font.widthOfTextAtSize(label, size) / 2, y: by - size / 2.6, size, font, color: ink });
+    }
   }
   return Buffer.from(await pdf.save());
 }

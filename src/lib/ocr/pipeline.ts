@@ -108,63 +108,84 @@ export async function runPipeline(
 
     if (!opts.filePath) throw new Error("no file");
 
-    // LOCATE — render the drawing to a canvas-ready image. Both methods need
-    // it: the canvas shows the rendered page either way.
-    const { pngPath, width, height } = await toDrawingImage(opts.filePath, opts.mime || "");
-    await setJob(jobId, { stage: 0, pct: 26 });
-
-    // READ + PARSE — get the callout text, then run the grammar over each line.
-    // Keep the lines: search reads them from the cache instead of re-reading,
-    // so a drawing is read once, at upload, and every later search is a filter.
-    await setJob(jobId, { stage: 1, pct: 46 });
     const isPdf = /pdf/i.test(opts.mime || "") || /\.pdf$/i.test(opts.filePath);
-    let lines;
-    let renderScale = 1;
-    if (opts.method === "vector" && isPdf) {
-      // Native text: the values are already in the file, exact. No OCR.
-      // Scale must match the render above or the boxes land in the wrong place.
-      const pages = await analyzePdf(opts.filePath);
-      const p0 = pages[0];
-      renderScale = p0 ? pdfRenderScale(p0.widthPt) : 1;
-      lines = await vectorLines(opts.filePath, 1, renderScale);
-    } else {
-      lines = await ocrLines(pngPath);
-    }
-    await putOcrLines(documentId, pngPath, lines).catch(() => {
-      /* cache is an optimization: a failed write must not fail the upload */
-    });
-    // Real drawing-line geometry for the view-detection geometry-cluster
-    // tier — the PDF's own vector path data when there is one (deterministic,
-    // no extra dependency), else a raster edge-detection fallback. Never
-    // load-bearing: on any failure this degrades to [], and view detection's
-    // cascade just falls through to the whitespace-band tier instead.
-    const lineSegments =
-      opts.method === "vector" && isPdf
-        ? await vectorPathSegments(opts.filePath, 1, renderScale).catch(() => [])
-        : await rasterEdgeSegments(pngPath).catch(() => []);
-    // Title-block fields and BOM/table rows read perfectly (especially via
-    // the vector path) and would otherwise become spurious dimension
-    // balloons — a bare "31.0" in a materials table parses as a valid LIN.
-    // Detected tables are captured as real data (DrawingTable), not discarded.
-    const regions = await detectAndPersistTables(documentId, 1, lines, width, height);
-    // Separate diagram views on this ONE sheet (FRONT VIEW / SECTION A-A /
-    // DETAIL B, etc) — distinct from multi-sheet. Purely additive: with no
-    // views detected, computeNumbering below reduces to plain reading order.
-    const views = await detectAndPersistViews(documentId, 1, lines, width, height, lineSegments);
-    const placedRaw = placeParsed(ballooningPairs(parsePairs(lines), regions));
+    // A non-PDF upload (a single raster image) is inherently one page — only
+    // a PDF can have real sheet 2+. `analyzePdf` gives real per-page info
+    // (index/widthPt/heightPt) for every page in one cheap pass (no
+    // rasterization) — that IS the page loop driver.
+    const pageInfos = isPdf ? await analyzePdf(opts.filePath) : [{ index: 1, widthPt: 0, heightPt: 0 } as { index: number; widthPt: number; heightPt: number }];
 
-    // BALLOON — number in reading order (top→bottom, left→right), grouped by
-    // view first if any were detected. Shared with the client's
-    // renumber()/removeChar() so there is one sort, not three.
+    await setJob(jobId, { stage: 0, pct: 20 });
+
+    let page1: { pngPath: string; width: number; height: number } | null = null;
+    const allPlaced: (PlacedCallout & { _idx: number; sheet: number; viewId: string | null })[] = [];
+    const allViews: { id: string; order: number }[] = [];
+
+    for (const pageInfo of pageInfos) {
+      const sheet = pageInfo.index;
+      // LOCATE — render this page to a canvas-ready image.
+      const { pngPath, width, height } = await toDrawingImage(opts.filePath, opts.mime || "", sheet);
+      if (sheet === 1) page1 = { pngPath, width, height };
+      await prisma.documentPage.upsert({
+        where: { documentId_page: { documentId, page: sheet } },
+        create: { documentId, page: sheet, imagePath: pngPath, imageW: width, imageH: height, widthPt: pageInfo.widthPt || null, heightPt: pageInfo.heightPt || null },
+        update: { imagePath: pngPath, imageW: width, imageH: height, widthPt: pageInfo.widthPt || null, heightPt: pageInfo.heightPt || null },
+      });
+
+      // READ + PARSE — get this page's callout text, then run the grammar.
+      // Keep the lines: search reads them from the cache instead of
+      // re-reading, so a page is read once and every later search is a filter.
+      let lines: OcrLine[];
+      let renderScale = 1;
+      if (opts.method === "vector" && isPdf) {
+        // Native text: the values are already in the file, exact. No OCR.
+        // Scale must match the render above or the boxes land in the wrong place.
+        renderScale = pageInfo.widthPt ? pdfRenderScale(pageInfo.widthPt) : 1;
+        lines = await vectorLines(opts.filePath, sheet, renderScale);
+      } else {
+        lines = await ocrLines(pngPath);
+      }
+      await putOcrLines(documentId, pngPath, lines, sheet).catch(() => {
+        /* cache is an optimization: a failed write must not fail the upload */
+      });
+
+      // Real drawing-line geometry for the view-detection geometry-cluster
+      // tier — the PDF's own vector path data when there is one (deterministic,
+      // no extra dependency), else a raster edge-detection fallback. Never
+      // load-bearing: on any failure this degrades to [], and view detection's
+      // cascade just falls through to the whitespace-band tier instead.
+      const lineSegments =
+        opts.method === "vector" && isPdf
+          ? await vectorPathSegments(opts.filePath, sheet, renderScale).catch(() => [])
+          : await rasterEdgeSegments(pngPath).catch(() => []);
+      // Title-block fields and BOM/table rows read perfectly (especially via
+      // the vector path) and would otherwise become spurious dimension
+      // balloons — a bare "31.0" in a materials table parses as a valid LIN.
+      // Detected tables are captured as real data (DrawingTable), not discarded.
+      const regions = await detectAndPersistTables(documentId, sheet, lines, width, height);
+      // Separate diagram views on THIS sheet (FRONT VIEW / SECTION A-A /
+      // DETAIL B, etc) — distinct from multi-sheet itself. Purely additive:
+      // with no views detected, numbering below reduces to plain reading order.
+      const views = await detectAndPersistViews(documentId, sheet, lines, width, height, lineSegments);
+      allViews.push(...views.map((v) => ({ id: v.id, order: v.order })));
+      const placedRaw = placeParsed(ballooningPairs(parsePairs(lines), regions));
+      for (const x of placedRaw) {
+        allPlaced.push({ ...x, _idx: allPlaced.length, sheet, viewId: assignViewId(x.boxX + x.boxW / 2, x.boxY + x.boxH / 2, views, width, height) });
+      }
+
+      await setJob(jobId, { stage: 1, pct: 20 + Math.round((sheet / pageInfos.length) * 60) });
+    }
+    if (!page1) throw new Error("no page rendered"); // unreachable (pageInfos always has >=1 entry), guards the assertion below
+
+    // BALLOON — number in reading order (top→bottom, left→right) grouped by
+    // sheet first, then by view within that sheet — computeNumbering's own
+    // sort key (`sheet, viewOrder, y, x`) already does this correctly across
+    // ALL sheets in one call; numbers run globally (sheet 2 continues where
+    // sheet 1 left off), matching real multi-sheet inspection-report practice.
     await setJob(jobId, { stage: 3, pct: 90 });
-    const withView = placedRaw.map((x, i) => ({
-      ...x,
-      _idx: i,
-      viewId: assignViewId(x.boxX + x.boxW / 2, x.boxY + x.boxH / 2, views, width, height),
-    }));
-    const numbering = computeNumbering(withView.map((x) => ({ id: String(x._idx), sheet: 1, x: x.boxX, y: x.boxY, viewId: x.viewId })), views);
+    const numbering = computeNumbering(allPlaced.map((x) => ({ id: String(x._idx), sheet: x.sheet, x: x.boxX, y: x.boxY, viewId: x.viewId })), allViews);
     const numOf = new Map(numbering.map((it) => [it.id, it]));
-    const placed = withView.map((x) => ({ ...x, n: numOf.get(String(x._idx))!.n, viewLocalN: numOf.get(String(x._idx))!.viewLocalN }));
+    const placed = allPlaced.map((x) => ({ ...x, n: numOf.get(String(x._idx))!.n, viewLocalN: numOf.get(String(x._idx))!.viewLocalN }));
 
     const needs = placed.filter((x) => x.conf < 0.95).length;
     // One transaction: createMany succeeding while the status-update fails
@@ -177,7 +198,7 @@ export async function runPipeline(
       if (placed.length) {
         await tx.characteristic.createMany({
           data: placed.map((x) => ({
-            documentId, n: x.n, sheet: 1, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
+            documentId, n: x.n, sheet: x.sheet, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
             tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
             boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
             raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,
@@ -192,9 +213,11 @@ export async function runPipeline(
           charCount: placed.length,
           // sheets is set at upload from the real page count — don't clobber it
           // back to 1 here, or a 3-sheet PDF reports "1 SHEET" after extraction.
-          imagePath: pngPath,
-          imageW: width,
-          imageH: height,
+          // imagePath/imageW/imageH stay a legacy mirror of PAGE 1 — real
+          // per-sheet data lives on DocumentPage now (populated above).
+          imagePath: page1.pngPath,
+          imageW: page1.width,
+          imageH: page1.height,
           fileMime: opts.mime ?? null,
           extractMethod: opts.method === "vector" && isPdf ? "vector" : "ocr",
         },

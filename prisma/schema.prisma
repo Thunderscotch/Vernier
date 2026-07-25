@@ -45,11 +45,37 @@ model Document {
   chars        Characteristic[]
   jobs         Job[]
   exports      ExportRecord[]
-  ocrCache     OcrCache?
+  ocrCaches    OcrCache[]
+  pages        DocumentPage[]
   tables       DrawingTable[]
   views        DrawingView[]
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
+}
+
+// One row per real page of a multi-sheet upload — Document.imagePath/imageW/
+// imageH stay as a legacy mirror of page 1 (so code that hasn't been updated
+// yet still works), but this is the real source of truth for sheet 2+. Only
+// populated for real uploads; the bundled sample doc renders sheet 1/2 via
+// its own baked-in SVG defs and never goes through this table or the image
+// route at all.
+//
+// widthPt/heightPt (the PDF's own real physical page size, when known) are
+// what let the measure tool compute a REAL mm-per-pixel scale — pageWidthMm
+// / imageW — instead of the sample-doc-only hardcoded ternary it used to be.
+model DocumentPage {
+  id         String   @id @default(cuid())
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  page       Int
+  imagePath  String
+  imageW     Int
+  imageH     Int
+  widthPt    Float? // real PDF page width in points, when the source is a PDF
+  heightPt   Float?
+  createdAt  DateTime @default(now())
+
+  @@unique([documentId, page])
 }
 
 model Characteristic {
@@ -135,21 +161,27 @@ model Correction {
   createdAt        DateTime       @default(now())
 }
 
-// Cached OCR result for one document's rendered image. Deliberately a separate
-// table, not a column on Document: Prisma selects every scalar when no `select`
-// is given, so a lines blob on Document would be read and discarded by every
-// bootstrap/documents/uploads query (25-180KB x N docs per app load).
+// Cached OCR result for one PAGE of a document's rendered image. Deliberately
+// a separate table, not a column on Document: Prisma selects every scalar
+// when no `select` is given, so a lines blob on Document would be read and
+// discarded by every bootstrap/documents/uploads query (25-180KB x N docs
+// per app load). One row per (documentId, page) — was one-per-document
+// (documentId as sole @id) before multi-sheet support; a single-sheet doc's
+// cache is just the page:1 row, same shape as before.
 //
 // `imagePath` is the invalidation key — it records WHICH raster this cache was
 // built from. A re-raster writes a new path, so a stale cache is detectable
 // rather than silently served.
 model OcrCache {
-  documentId String   @id
+  documentId String
   document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  page       Int      @default(1)
   imagePath  String
   lines      String // JSON: OcrLine[]
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+
+  @@id([documentId, page])
 }
 
 // A table detected on a drawing sheet (e.g. a Bill of Materials), extracted

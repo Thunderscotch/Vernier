@@ -65,39 +65,47 @@ Deferred from the search-ballooning change (see the /autoplan review).
   bundled with an unrelated change.
 - [ ] **Saved searches.** Queries are per-session. QC engineers re-type the same vendor
   patterns every sheet; named/saved searches per project or vendor template would compound.
-- [ ] **Multi-sheet search.** Both recheck and search hardcode `sheet: 1` (pre-existing);
-  a search cannot reach sheet 2 of a multi-sheet drawing.
+- [x] ~~**Multi-sheet search.**~~ Done (`2026-07-25`, full multi-sheet build): both recheck
+  and the OCR search cache-warmer (`/api/documents/[id]/ocr`) now take a real `page`/`sheet`
+  param — search/recheck reach whichever sheet is actually open, not always sheet 1.
 - [ ] **OCR recall tuning.** Search can only find what Tesseract read. Rotated/vertical,
   tiny, and low-contrast text are known weak spots; a search that silently misses a real
   callout is the worst failure mode for a QC tool. Consider DPI/PSM tuning or a better model.
 
 Deferred from the vector-extraction change (see the /autoplan review).
 
-- [ ] **Multi-sheet is detected but not rendered — HIGHEST PRIORITY of this group.**
-  Uploads now records the real page count and the dialog previews every sheet, but only
-  sheet 1 is extracted and rendered. Everything downstream is single-sheet:
-  `documents/[id]/image` has no page param (sheet 2 would show sheet 1's raster under
-  sheet 2's balloons); `docW/docH` are document-level; sheet nav is gated on
-  `isSampleDoc` so it never renders for a real upload, and is hardcoded to 2 sheets;
-  `pipeline` still writes `sheet: 1`; recheck reads `doc.imagePath` only; the measure
-  tool has a per-sheet scale constant; the review queue builds `#sheet-N` refs.
-  **Assessed, deliberately still deferred (2026-07-25):** checked the real dev DB —
-  every real upload in it reports `sheets: 1`, and since `pipeline`/recheck both
-  hardcode `sheet: 1`, nothing in this codebase currently produces a `sheet > 1`
-  characteristic for a real document. This gap is real but currently dormant, not a
-  live incident. Still HIGHEST PRIORITY to fix before it ships, but it touches 7+ files
-  and deserves its own scoped `/autoplan` pass, not a bundled quick-fix — sizing it
-  honestly instead of blindly building it in the same batch as small fixes was itself
-  a deliberate call this round, per user confirmation.
-- [ ] **The multi-sheet export bug is the dangerous one.** `buildBalloonedDrawingPdf`
-  embeds ONE image and loops ALL characteristics with no sheet filter, so a multi-sheet
-  document exports a 1-page PDF carrying every sheet's balloons at every sheet's
-  coordinates. That is a plausible-looking, signable, WRONG inspection report — the worst
-  artifact this product can emit. Fix before multi-sheet extraction ships.
-  Same dormancy caveat as above: not currently reachable since nothing produces
-  `sheet > 1` characteristics yet, but must land in the SAME pass as multi-sheet
-  rendering, not after — building rendering without this fix first is exactly how the
-  dangerous artifact ships.
+- [x] ~~**Multi-sheet is detected but not rendered — HIGHEST PRIORITY of this group.**~~
+  Done (`2026-07-25`, full `/autoplan` build, real code investigated first — see PLAN.md).
+  `pipeline.ts` now loops every real page (`analyzePdf`'s own per-page info drives it),
+  rendering/extracting/persisting each one via a new `DocumentPage` model (imagePath/
+  imageW/imageH/widthPt per sheet). `documents/[id]/image` takes `?page=N`; canvas
+  `docW()/docH()` read the CURRENT sheet's real dims; sheet nav is driven by the
+  document's real `sheets` count for ANY document, not gated to the sample; recheck
+  takes a real `sheet` param and only touches that sheet's balloons (its final renumber
+  pass is still whole-document, since removing/adding one sheet's items shifts the
+  global sequence); the review queue's per-item crop now renders from the real per-sheet
+  image for a real doc (`<image>`) instead of the sample-only `#sheet-N` SVG defs
+  (`<use>`); the measure tool's scale is now a REAL mm-per-pixel value derived from the
+  PDF's own physical page width in points (`DocumentPage.widthPt`), replacing a
+  hardcoded 0.5/0.1 ternary that was never a real calibration for any document — falls
+  back to raw px (not a fabricated mm number) when the source has no known real-world
+  size (a raster scan). OCR cache (`OcrCache`) and DrawingView/DrawingTable's existing
+  `sheet` field are now genuinely exercised per-page instead of always being `1`.
+  Verified end-to-end on a real synthetic 2-page PDF (two real single-sheet drawings
+  merged): 208 characteristics split 110/98 across the two real sheets, contiguous
+  global numbering (1..208, sheet 2 continuing after sheet 1), and a correctly
+  2-page export — not just unit-tested in isolation.
+- [x] ~~**The multi-sheet export bug is the dangerous one.**~~ Done in the same pass
+  above — `buildBalloonedDrawingPdf` now takes the document's real `DocumentPage[]` and
+  emits one PDF page per real sheet, each embedding THAT sheet's own image and drawing
+  only the characteristics whose `sheet` matches it (falls back to a single synthetic
+  page from the legacy `imagePath`/`imageW`/`imageH` mirror for a doc with no
+  `DocumentPage` rows — a pre-migration doc, or the bundled sample). Landed in the SAME
+  pass as multi-sheet rendering, not after, per this item's own stated requirement.
+  Regression-tested in `src/lib/export/pdf.test.ts` (page count matches sheet count,
+  a sheet with zero characteristics still gets its own clean page, `balloons:false`
+  respected across every page) and confirmed against real extracted data in the
+  end-to-end smoke test above.
 - [ ] **Vector extraction surfaces BOM/title-block text as dimensions.** Measured: ~24 of
   ~113 vector callouts on SC3 are kilogram weights, drawing numbers and quantities from
   the tables. `parseDrawingCallout` accepts any bare 2-5 digit number as LIN, and OCR was
@@ -174,9 +182,10 @@ Deferred from the title/table/ballooning region-split change (see the /autoplan 
   "Part Mark Parts" instead of "Part Mark" + "Parts"). The captured DATA is correct; the
   column boundaries are approximate. Real column-splitting precision (Eng review's
   "genuinely hardest sub-problem") deferred rather than over-fit to 2 drawings.
-- [ ] **Tables are sheet-1-only**, matching the existing extraction scope (`ea9262a`).
-  A BOM living on sheet 2 of a multi-sheet drawing is never found — bounded by the same
-  multi-sheet gap already tracked above.
+- [x] ~~**Tables are sheet-1-only.**~~ Fixed as a side effect of the multi-sheet build
+  above (`2026-07-25`) — `detectAndPersistTables`/`detectAndPersistViews` already took a
+  `sheet` param, they were just always called with `1`; `pipeline.ts` now calls them
+  once per real page, so a BOM on sheet 2 is found and captured like any other sheet's.
 - [x] ~~**Part-search zero-match state is a toast, not a persistent UI state.**~~ Done
   (`2026-07-25`): a dismissible amber banner in the MATERIALS tab (`partNotFound` state,
   cleared on the next part click or dismissed explicitly) replaces the 3.4s toast.

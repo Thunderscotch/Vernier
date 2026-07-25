@@ -206,7 +206,7 @@ export function renderReview(v: any) {
               ) : (
                 <div style={sx("width:200px;height:92px;flex:0 0 auto;border:1px solid #D6DCE1;border-radius:5px;overflow:hidden;background:#FFFFFF")}>
                   <svg viewBox={q.vb} width={200} height={92} preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
-                    <use href={q.ref} />
+                    {q.isSample ? <use href={q.ref} /> : <image href={q.imgHref} x={0} y={0} width={q.imgW} height={q.imgH} preserveAspectRatio="none" />}
                   </svg>
                 </div>
               )}
