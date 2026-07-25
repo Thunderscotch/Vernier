@@ -10,8 +10,16 @@ Built from the Vernier design with Next.js.
 |---|---|---|
 | `/` | public | Marketing landing page |
 | `/login` | public | Sign in |
-| `/app` | any authenticated user | The ballooning workspace + all product screens |
+| `/app` | any authenticated user | Dashboard |
+| `/app/documents` | any authenticated user | Documents list |
+| `/app/doc/[id]` | any authenticated user | The ballooning workspace for one document (opened only via a document, not a nav link) |
+| `/app/review` | any authenticated user | Review queue |
+| `/app/exports` | any authenticated user | Exports |
+| `/app/projects` | any authenticated user | Projects |
+| `/app/settings` | any authenticated user | Settings |
 | `/admin` | ops roles (ADMIN / REVIEWER) | Internal operator portal — jobs, model registry, quality, audit |
+
+See [IMPLEMENTATION.md](IMPLEMENTATION.md) for how the app is actually built.
 
 ## Stack
 

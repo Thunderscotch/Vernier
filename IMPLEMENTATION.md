@@ -1,0 +1,164 @@
+# Vernier — Implementation Reference
+
+Living architecture doc: how the current codebase actually works, not a tutorial. See
+[README.md](README.md) for setup/stack, [RUNBOOK.md](RUNBOOK.md) for ops, [TODOS.md](TODOS.md)
+for known gaps, [PLAN.md](PLAN.md) for the per-change log this file summarizes into architecture.
+
+## Routing
+
+Every screen has a real URL under `/app`:
+
+| Path | Screen |
+|---|---|
+| `/app` | dashboard |
+| `/app/documents` | documents list |
+| `/app/review` | review queue |
+| `/app/exports` | exports |
+| `/app/projects` | projects |
+| `/app/settings` | settings |
+| `/app/doc/[id]` | workspace (ballooning a specific document) |
+
+`Vernier.tsx` (`src/components/Vernier.tsx`) is one large class component that owns all
+product state (~2000+ lines) — it is **not** rewritten to hooks. Each `page.tsx` under
+`src/app/app/**` renders nothing (`return null`); the actual rendering happens in
+`src/app/app/layout.tsx`, which mounts `VernierBridge` (`src/components/VernierBridge.tsx`)
+**once** for the whole `/app` subtree. The bridge is the only thing that touches
+`next/navigation` (`usePathname`/`useParams`/`useRouter`) — it turns the URL into
+`screen`/`docId`/`navigate` props that `Vernier` reads. Mounting Vernier in the layout
+instead of per-page is load-bearing: a per-page mount would remount Vernier (and wipe
+`activeDoc`/`chars`/zoom/undo) on every navigation.
+
+Inside `Vernier.tsx`:
+- `goScreen(screen)` — the one seam every plain screen-change goes through (rail clicks,
+  command palette, ⌘E). Looks up `SCREEN_PATHS` and calls `props.navigate`.
+- `openDocument(id)` — just navigates to `/app/doc/{id}`.
+- `hydrateDoc(id)` — the actual fetch + state reset (fetches `/api/documents/{id}`,
+  resets per-drawing UI state, `zoomFit`, warms OCR). Driven by `props.docId`, called from
+  `componentDidMount` (deep link / refresh) and `componentDidUpdate` (in-app nav, browser
+  back/forward). Has an early-return guard when `activeDoc?.id === id` — returning to the
+  document that's already open must not refetch or reset zoom/selection/mid-edit state.
+- Workspace deliberately has **no rail entry** — reachable only via `openDocument`, never a
+  bare nav target. This is intentional (see PLAN.md `2026-07-14`), not an oversight.
+
+Auth: `src/proxy.ts` (Next 16's renamed middleware) gates every non-public path
+(`/`, `/login*`, `/api/auth/*`, static assets are public) and redirects to
+`/login?next=<path>`. It is path-agnostic, so it needed no change when `/app` fanned out
+into sub-routes.
+
+## Extraction pipeline
+
+`src/lib/ocr/pipeline.ts`'s `runPipeline()`: **LOCATE** (rasterize the upload to a
+canvas-ready PNG, `raster.ts`) → **READ** (either native PDF text via `unpdf`/`vector.ts`
+for a "digital CAD PDF," or `tesseract.js` OCR via `ocr.ts` for a scan) → **PARSE** (the
+regex grammar in `parse.ts` turns a line of text into a typed characteristic — DIA, THD,
+GDT, HOL, CBORE, CSK, DEP, etc.) → **BALLOON** (number + place, `placeParsed`/
+`computeNumbering`).
+
+- The vector (native-text) path is exact and instant; the OCR path is ~5s/sheet and
+  probabilistic (`conf` reflects it).
+- OCR lines are cached per document (`cache.ts`/`OcrCache` table) so search and recheck
+  never re-OCR — a drawing is read once.
+- Sheet 1 only today — multi-sheet extraction is tracked as the single highest-priority
+  gap in TODOS.md; do not build new features that assume it works.
+
+## Region detection (title / table / view)
+
+`src/lib/ocr/regions.ts` is deliberately pure (no Prisma, no server-only imports) so the
+exact same detection runs both server-side (persistence) and client-side (search's
+part-mark lookup, the title/view scope UI). All three detectors share one philosophy:
+**content-anchored, not fixed page zones**, and **disclosed gap, not silent wrong answer**
+— an unrecognized caption means "not detected," never a wrong region.
+
+- **Title** (`findTitleRegion`): keyword-anchored (`SCALE`, `DRAWN`, `REV.`, ...), densest
+  spatial cluster, area-sanity-capped.
+- **Table** (`findTableRegions`): caption-anchored (`BILL OF MATERIALS`, `SUMMARY OF
+  STEEL`, ...) — anchoring on the caption FIRST (not a generic "header-shaped row" scan)
+  is what prevents an unrelated schedule elsewhere on the sheet from false-positiving.
+  Persisted as `DrawingTable` rows (`src/lib/ocr/tables.ts`'s `detectAndPersistTables`).
+  Both title and table regions are **exclusion** zones — `excludeRegions`/`inAnyRegion` is
+  the single choke point `pipeline.ts` and `recheck/route.ts` both call before a line can
+  become a balloon candidate.
+- **View** (`src/lib/ocr/views.ts`'s `detectViews`) — a *separate* sheet can contain
+  multiple diagram views (FRONT VIEW / SECTION A-A / DETAIL B, all on one page — distinct
+  from multi-sheet). Anchored on view-label keywords (`VIEW_LABEL` regex), then every
+  dimension-callout line is assigned to its **nearest** label (not a tight cluster — a
+  view's own dimensions can spread across a large fraction of the sheet). Zero or one
+  detected label degrades to "no views" — numbering falls back to plain reading order.
+  Persisted as `DrawingView` rows, upserted by `(documentId, sheet, label)`. Views are a
+  **grouping** concept, not an exclusion one — never added to `excludeRegions` (a view's
+  bbox covers most of the sheet; excluding it would delete nearly every balloon).
+  **Known gap**: the keyword vocabulary is a fixed list and unvalidated against a real
+  multi-view drawing (no sample in the corpus has more than one view yet) — see TODOS.md.
+
+## Numbering
+
+One shared function, `src/lib/numbering.ts`'s `computeNumbering(items, views)`, replaces
+what used to be three independently hand-written sort/renumber implementations
+(`Vernier.tsx`'s `renumber()` and `removeChar()`, and the extraction pipeline). Sort key:
+`sheet, viewOrder (no-view = trailing sentinel), y, x`. With `views=[]` this reduces to
+exactly plain reading order — the guarantee that a document with no detected views numbers
+identically to before the diagram-view feature existed. `renumber()`/`removeChar()`
+(client) and `runPipeline()`/`recheck`'s `full` mode (server) all call this one function.
+
+## Diagram-view reorder UI
+
+A **Reorder** button (`Vernier.tsx`'s `toggleReorderMode`/`Workspace.tsx`) — deliberately
+a mode entered via a button, not a persistent 4th tab alongside the BALLOON/TABLE/TITLE
+scope selector (`regionScope`). While active, `buildOverlay` renders each detected view as
+a clickable canvas container (reusing the `regionBox` rect helper + the same
+selection-ring visual language as balloon selection) and hides balloons, so a container
+click never fights balloon hit-testing. Clicking containers in order sets their numbering
+group order; "Apply Order & Renumber" PATCHes `/api/views` (persists `order`, upserting by
+label so a legacy document's views get created on first use) then re-derives every
+balloon's `viewId` and renumbers via `computeNumbering`.
+
+## Search
+
+`src/lib/ocr/search.ts`. `fold()` is the comparison-only text canonicalizer (mojibake fix
+and degree-sign fix MUST run before `.normalize("NFKC")`, which would otherwise destroy
+their inputs — order-sensitive, see the file's own comment). `toSafeRegExp()` compiles a
+user query to a `RegExp`: every metacharacter is escaped, then only `*`/`?` are
+re-translated to wildcards, and the wildcard **count is capped at 3** — escaping alone
+stops nested-quantifier ReDoS but not the separate "many chained `.*`" ReDoS shape, which
+is why the cap exists (see `search.test.ts`'s regression test).
+
+## Data model (`prisma/schema.prisma`)
+
+- `Document` — one uploaded drawing. `status`: `queue` (uploaded, method not chosen yet) →
+  `proc` (extracting) → `review`/`ok` or `fail`. `srcPath`/`imagePath` are the upload and
+  its rendered raster.
+- `Characteristic` — one balloon. `n` is display order (see Numbering above); `viewId`
+  (nullable) is which `DrawingView` it belongs to; `box*`/`bal*` are the dimension box and
+  balloon position in image-pixel space.
+- `DrawingTable` / `DrawingView` — detected structured regions, both upserted by
+  `(documentId, sheet, <caption>)` so re-detection never duplicates rows. `DrawingView`
+  additionally has a user-settable `order` that detection re-upserts must never clobber.
+- `OcrCache` — one row per document, invalidated by `imagePath` (a re-raster writes a new
+  path, so a stale cache is detectable rather than silently served).
+- `Job` — background extraction/search-warm progress, polled by the client.
+
+## Two-phase upload
+
+`POST /api/uploads` only **analyzes** (page count, vector-vs-scan classification,
+thumbnails) and creates a `Document` with `status:"queue"`. `POST
+/api/documents/[id]/extract` is phase 2, run once the user confirms a method — it does an
+atomic `updateMany({where:{status:{in:["queue","fail"]}}})` claim so two concurrent
+extract calls can't double-run the pipeline, and a failed extraction can be retried (not
+just a fresh queue). `DELETE /api/documents/[id]` cancels an abandoned `queue`/`fail`
+document — narrowly scoped, never touches a document with real characteristics.
+
+## Key file map
+
+| Path | Role |
+|---|---|
+| `src/components/Vernier.tsx` | The app — all product state, one class component |
+| `src/components/VernierBridge.tsx` | URL → props seam (routing) |
+| `src/components/parts/*.tsx` | Pure render functions, take the `Vernier` render-vals object |
+| `src/lib/ocr/pipeline.ts` | Extraction orchestration (LOCATE→READ→PARSE→BALLOON) |
+| `src/lib/ocr/parse.ts` | The dimension-callout regex grammar |
+| `src/lib/ocr/regions.ts` / `tables.ts` / `views.ts` | Title/table/view detection + persistence |
+| `src/lib/ocr/search.ts` | Query matching (`fold`, `toSafeRegExp`) |
+| `src/lib/numbering.ts` | Shared reading-order/per-view renumbering |
+| `src/lib/storage.ts` | Local-disk upload/export storage (swap point for S3) |
+| `src/app/api/**` | All server routes — one folder per resource/action |
+| `prisma/schema.prisma` | Data model |
