@@ -193,22 +193,22 @@ export function renderWorkspace(v: any) {
           {/* tab strip — MATERIALS only shown once a table is actually
               detected on this drawing; most drawings won't have one */}
           <div style={sx("display:flex;align-items:center;gap:14px;padding:11px 12px 0 14px;border-bottom:1px solid var(--hairline)")}>
-            <E as="button" onClick={v.setPanelTab.chars} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: v.panelTab === "chars" ? "var(--ink)" : "var(--ink3)", borderBottom: v.panelTab === "chars" ? "2px solid var(--ink)" : "2px solid transparent" }}>
+            <E as="button" onClick={v.setPanelTab.chars} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: !v.reorderMode && v.panelTab === "chars" ? "var(--ink)" : "var(--ink3)", borderBottom: !v.reorderMode && v.panelTab === "chars" ? "2px solid var(--ink)" : "2px solid transparent" }}>
               CHARACTERISTICS <span style={{ color: "var(--ink)" }}>{v.cAll}</span>
             </E>
             {v.tableCount > 0 && (
-              <E as="button" onClick={v.setPanelTab.materials} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: v.panelTab === "materials" ? "var(--ink)" : "var(--ink3)", borderBottom: v.panelTab === "materials" ? "2px solid var(--ink)" : "2px solid transparent" }}>
+              <E as="button" onClick={v.setPanelTab.materials} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: !v.reorderMode && v.panelTab === "materials" ? "var(--ink)" : "var(--ink3)", borderBottom: !v.reorderMode && v.panelTab === "materials" ? "2px solid var(--ink)" : "2px solid transparent" }}>
                 MATERIALS <span style={{ color: "var(--ink)" }}>{v.tableCount}</span>
               </E>
             )}
-            {/* Ambient status, NOT a tab — plain span (no button semantics, no
-                hover/focus, no bottom-border placeholder) so it never trains
-                the user that this strip is clickable end to end. Hover-only
-                tooltip lists the views; Reorder is the only way to act on them. */}
+            {/* A real tab like CHARACTERISTICS/MATERIALS — clicking it opens
+                Reorder, the only surface that actually lists/lets you act on
+                views. (Previously a non-interactive ambient span; that read
+                as broken rather than as a deliberate status-only display.) */}
             {v.viewCount > 1 && (
-              <span title={v.viewTooltip} style={sx("font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px;color:var(--ink3);cursor:default;padding:0 0 8px 0")}>
-                VIEWS <span>{v.viewCount}</span>
-              </span>
+              <E as="button" onClick={v.toggleReorderMode} aria-pressed={v.reorderMode} title={v.viewTooltip} s="border:none;background:transparent;cursor:pointer;padding:0 0 8px 0;font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px" style={{ color: v.reorderMode ? "var(--ink)" : "var(--ink3)", borderBottom: v.reorderMode ? "2px solid var(--ink)" : "2px solid transparent" }}>
+                VIEWS <span style={{ color: v.reorderMode ? "var(--ink)" : "var(--ink3)" }}>{v.viewCount}</span>
+              </E>
             )}
           </div>
 

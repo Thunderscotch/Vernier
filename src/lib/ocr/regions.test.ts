@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findTitleRegion, findTableRegions, excludeRegions, inAnyRegion, type Regions } from "./regions";
+import { findTitleRegion, findTableRegions, findBorderZoneRegions, detectRegions, excludeRegions, inAnyRegion, type Regions } from "./regions";
 import type { OcrLine } from "./ocr";
 
 // Fixtures are in IMAGE space (Y-down, top of page = small cy) — the space
@@ -105,20 +105,22 @@ describe("findTableRegions", () => {
   const allLines = [...bomCaption, ...bomHeaderClean, ...bomDataLines, zoneLetterA, ...summaryCaption, ...summaryHeader, ...summaryRows];
 
   it("detects both tables on one sheet, kept separate", () => {
-    const tables = findTableRegions(allLines);
+    const { tables } = findTableRegions(allLines);
     expect(tables.length).toBe(2);
     expect(tables[0].title).toContain("BILL OF MATERIALS");
     expect(tables[1].title).toContain("SUMMARY OF STEEL");
   });
 
   it("reconstructs BOM with 8 columns and 8 data rows", () => {
-    const [bom] = findTableRegions(allLines);
+    const { tables } = findTableRegions(allLines);
+    const [bom] = tables;
     expect(bom.headers.length).toBe(8);
     expect(bom.rows.length).toBe(8);
   });
 
   it("does NOT fold the sheet zone-reference letter into the Material column", () => {
-    const [bom] = findTableRegions(allLines);
+    const { tables } = findTableRegions(allLines);
+    const [bom] = tables;
     const p373Row = bom.rows.find((r) => r[0] === "p373");
     expect(p373Row).toBeDefined();
     // Regression: the last cell used to come out "IS2062 A" — the zone
@@ -129,7 +131,8 @@ describe("findTableRegions", () => {
   });
 
   it("does not absorb SUMMARY's header row as a BOM data row", () => {
-    const [bom] = findTableRegions(allLines);
+    const { tables } = findTableRegions(allLines);
+    const [bom] = tables;
     // SUMMARY's header ("SR. No.", "DESCRIPTION", "TOTAL WT.") must not
     // appear anywhere inside BOM's reconstructed rows.
     const flat = bom.rows.flat().join(" ");
@@ -138,13 +141,14 @@ describe("findTableRegions", () => {
   });
 
   it("reconstructs SUMMARY with 3 data rows", () => {
-    const [, summary] = findTableRegions(allLines);
+    const { tables } = findTableRegions(allLines);
+    const [, summary] = tables;
     expect(summary.rows.length).toBe(3);
     expect(summary.rows[0]).toContain("ISMB200");
   });
 
   it("finds nothing on a sheet with no table (the common case)", () => {
-    expect(findTableRegions([line("Ø20", 100, 100), line("M8", 300, 300)])).toEqual([]);
+    expect(findTableRegions([line("Ø20", 100, 100), line("M8", 300, 300)])).toEqual({ tables: [], excludeOnly: [] });
   });
 
   it("rejects a coincidental 3-keyword row with no real column spacing", () => {
@@ -154,22 +158,138 @@ describe("findTableRegions", () => {
     // bails before ever reaching looksLikeHeaderRow's spacing check) — see
     // the next test for the case that actually exercises that check.
     const notes = [line("TOTAL", 100, 500), line("SIZE", 340, 502), line("NO.", 900, 498)];
-    expect(findTableRegions(notes)).toEqual([]);
+    expect(findTableRegions(notes)).toEqual({ tables: [], excludeOnly: [] });
   });
 
-  it("rejects an unevenly-spaced pseudo-header even right below a real caption", () => {
+  it("rejects an unevenly-spaced pseudo-header even right below a real caption, and does not exclude that single prose row either", () => {
     // A caption is present (so the scan doesn't bail early like the test
     // above), but the row underneath it is prose that happens to contain 3
     // header keywords with wildly uneven spacing — not a real column grid.
+    // Only ONE row follows the caption, so the exclude-only fallback (which
+    // needs >=2 rows of real content beyond the caption, see below) must not
+    // fire either — a coincidental caption-keyword match above ordinary
+    // prose must not silently swallow that prose from ballooning.
     const caption = line("PARTS LIST", 500, 500);
     const prose = [line("TOTAL", 100, 520), line("SIZE", 120, 522), line("NO.", 900, 518)];
-    expect(findTableRegions([caption, ...prose])).toEqual([]);
+    expect(findTableRegions([caption, ...prose])).toEqual({ tables: [], excludeOnly: [] });
+  });
+
+  it("excludes (but does not structurally capture) a real table whose header OCR'd too poorly to parse — the STR4 repro", () => {
+    // Real shape measured on a real document: "BILL OF MATERIALS" caption is
+    // clean, but the header row below it OCR'd as garbage ("loc]", "I ET 2
+    // IE I WE") — only "Material" survives as a recognizable keyword, short
+    // of MIN_HEADER_HITS(2), so no table can be reconstructed. But several
+    // real data rows (quantities/weights) follow, proving there IS a table
+    // here — its numbers must still be excluded from ballooning.
+    const caption = line("BILL OF MATERIALS", 2743, 57);
+    const garbledHeader = [line("loc]", 3024, 81), line("Material", 3182, 80)];
+    const dataRow1 = [line("1SMC200", 2809, 124), line("829", 2916, 125), line("185", 2982, 126)];
+    const dataRow2 = [line("1SMC200", 2809, 146), line("3636", 2912, 146), line("814", 2981, 148)];
+    const dataRow3 = [line("Wt Per Assy:", 2821, 170), line("1206 kg's", 2936, 170)];
+    const lines = [caption, ...garbledHeader, ...dataRow1, ...dataRow2, ...dataRow3];
+
+    const { tables, excludeOnly } = findTableRegions(lines);
+    expect(tables).toEqual([]); // still can't reconstruct clean columns — honest, not a silent wrong answer
+    expect(excludeOnly.length).toBe(1);
+    // Every real line here must fall inside the fallback exclusion bbox.
+    lines.forEach((l) => {
+      const b = excludeOnly[0];
+      expect(l.cx >= b.x0 && l.cx <= b.x1 && l.cy >= b.y0 && l.cy <= b.y1).toBe(true);
+    });
+  });
+
+  it("stops the exclude-only fallback walk at the next table's own caption", () => {
+    const caption = line("BILL OF MATERIALS", 500, 100);
+    const garbled = [line("xx", 500, 120)];
+    const dataRow = [line("829", 500, 140)];
+    const nextCaption = line("SUMMARY OF STEEL", 500, 200); // close enough that only the caption-text guard stops it
+    const { excludeOnly } = findTableRegions([caption, ...garbled, ...dataRow, nextCaption]);
+    expect(excludeOnly.length).toBe(1);
+    expect(excludeOnly[0].y1).toBeLessThan(200); // nextCaption's own bbox must never be swallowed in
+  });
+
+  it("stops the exclude-only fallback walk at a big vertical gap", () => {
+    const caption = line("BILL OF MATERIALS", 500, 100);
+    const garbled = [line("xx", 500, 120)];
+    const dataRow = [line("829", 500, 140)];
+    const farAway = line("Ø45.0", 500, 900); // a real dimension, far below any real table extent
+    const { excludeOnly } = findTableRegions([caption, ...garbled, ...dataRow, farAway]);
+    expect(excludeOnly.length).toBe(1);
+    expect(excludeOnly[0].y1).toBeLessThan(900);
+  });
+});
+
+describe("findBorderZoneRegions", () => {
+  const PAGE_W = 3400,
+    PAGE_H = 2269;
+
+  it("finds a top-edge zone strip — the real STR1 repro — one padded box per hit", () => {
+    // Real values measured on a real document: bare "10".."16" along the
+    // very top margin (cy=18, well inside the 3% margin band).
+    const strip = ["10", "11", "12", "13", "14", "15", "16"].map((n, i) => line(n, 1979 + i * 194, 18));
+    const bands = findBorderZoneRegions(strip, PAGE_W, PAGE_H);
+    expect(bands.length).toBe(strip.length); // one box per hit, not one strip-wide box — see next test for why
+  });
+
+  it("finds both a top and a bottom strip independently", () => {
+    const top = ["1", "2", "3", "4"].map((n, i) => line(n, 500 + i * 200, 10));
+    const bottom = ["1", "2", "3", "4"].map((n, i) => line(n, 500 + i * 200, PAGE_H - 10));
+    const bands = findBorderZoneRegions([...top, ...bottom], PAGE_W, PAGE_H);
+    expect(bands.length).toBe(top.length + bottom.length);
+  });
+
+  it("does not swallow a real note sitting between two zone marks in the same margin — the STR1 M20-note repro", () => {
+    // Real shape measured on a real document: a real THD note ("M20 x 50 Lg
+    // with 1 Nut & 1 Washer") happened to sit at almost the same height as
+    // the bottom zone-reference strip, between two of its digits. One
+    // strip-wide bbox would have swallowed it; per-hit padded boxes must not.
+    const strip = ["10", "11", "12", "13", "14", "15", "16"].map((n, i) => line(n, 200 + i * 400, PAGE_H - 60));
+    const realNote = line("M20 x 50 Lg with 1 Nut & 1 Washer", 800, PAGE_H - 50, 20); // between the 2nd (cx=600) and 3rd (cx=1000) hit, similar cy
+    const bands = findBorderZoneRegions([...strip, realNote], PAGE_W, PAGE_H);
+    expect(bands.length).toBe(strip.length); // the note itself never became a hit (not a bare 1-2 digit number)
+    const inAnyBand = bands.some((b) => realNote.cx >= b.x0 && realNote.cx <= b.x1 && realNote.cy >= b.y0 && realNote.cy <= b.y1);
+    expect(inAnyBand).toBe(false);
+  });
+
+  it("does not fire on fewer than MIN_ZONE_HITS bare numbers near an edge", () => {
+    const few = ["1", "2", "3"].map((n, i) => line(n, 500 + i * 200, 10));
+    expect(findBorderZoneRegions(few, PAGE_W, PAGE_H)).toEqual([]);
+  });
+
+  it("ignores bare numbers that are NOT near a page edge (real dimension callouts)", () => {
+    const midpage = ["10", "11", "12", "13"].map((n, i) => line(n, 500 + i * 200, PAGE_H / 2));
+    expect(findBorderZoneRegions(midpage, PAGE_W, PAGE_H)).toEqual([]);
+  });
+
+  it("ignores non-bare numeric text near the edge (a real dimension, not a zone mark)", () => {
+    // Real dimensions carry a unit/symbol/decimal — "Ø11", "11.5", "±11" —
+    // none of which are a bare 1-2 digit integer, so they must never be
+    // mistaken for zone marks even if they happen to sit near an edge.
+    const dims = ["Ø11", "11.5", "±11", "M11"].map((t, i) => line(t, 500 + i * 200, 10));
+    expect(findBorderZoneRegions(dims, PAGE_W, PAGE_H)).toEqual([]);
+  });
+
+  it("a 3-digit-or-longer bare number near the edge is not treated as a zone mark", () => {
+    // Real zone strips are single/double-digit (1-16 or so); a 3+ digit bare
+    // number near an edge reads as a real dimension (e.g. a small overall
+    // length), not a zone index.
+    const longNums = ["100", "200", "300", "400"].map((n, i) => line(n, 500 + i * 200, 10));
+    expect(findBorderZoneRegions(longNums, PAGE_W, PAGE_H)).toEqual([]);
+  });
+});
+
+describe("detectRegions — excludeOnly integration", () => {
+  it("folds border zone strips into excludeOnly alongside garbled-table fallbacks", () => {
+    const strip = ["10", "11", "12", "13", "14"].map((n, i) => line(n, 500 + i * 200, 10));
+    const regions = detectRegions(strip, 3400, 2269);
+    expect(regions.excludeOnly.length).toBe(strip.length);
+    expect(regions.tables).toEqual([]);
   });
 });
 
 describe("excludeRegions", () => {
   it("drops lines inside a detected region, keeps the rest", () => {
-    const regions: Regions = { title: { x0: 0, y0: 0, x1: 100, y1: 100 }, tables: [] };
+    const regions: Regions = { title: { x0: 0, y0: 0, x1: 100, y1: 100 }, tables: [], excludeOnly: [] };
     const inside = { l: line("SCALE", 50, 50) };
     const outside = { l: line("Ø20", 500, 500) };
     const kept = excludeRegions([inside, outside], regions);
@@ -177,15 +297,27 @@ describe("excludeRegions", () => {
   });
 
   it("never drops anything when no region was confidently detected", () => {
-    const regions: Regions = { title: null, tables: [] };
+    const regions: Regions = { title: null, tables: [], excludeOnly: [] };
     const items = [{ l: line("Ø20", 500, 500) }, { l: line("31", 10, 10) }];
     expect(excludeRegions(items, regions)).toEqual(items);
   });
 
-  it("inAnyRegion checks both title and table bboxes", () => {
-    const regions: Regions = { title: { x0: 0, y0: 0, x1: 10, y1: 10 }, tables: [{ title: "T", headers: [], rows: [], bbox: { x0: 100, y0: 100, x1: 200, y1: 200 } }] };
+  it("inAnyRegion checks title, table, and excludeOnly bboxes", () => {
+    const regions: Regions = {
+      title: { x0: 0, y0: 0, x1: 10, y1: 10 },
+      tables: [{ title: "T", headers: [], rows: [], bbox: { x0: 100, y0: 100, x1: 200, y1: 200 } }],
+      excludeOnly: [{ x0: 300, y0: 300, x1: 400, y1: 400 }],
+    };
     expect(inAnyRegion(line("x", 5, 5), regions)).toBe(true);
     expect(inAnyRegion(line("x", 150, 150), regions)).toBe(true);
+    expect(inAnyRegion(line("x", 350, 350), regions)).toBe(true);
     expect(inAnyRegion(line("x", 500, 500), regions)).toBe(false);
+  });
+
+  it("also drops lines inside an excludeOnly-only region (garbled table, no structured capture)", () => {
+    const regions: Regions = { title: null, tables: [], excludeOnly: [{ x0: 0, y0: 0, x1: 100, y1: 100 }] };
+    const inside = { l: line("829", 50, 50) };
+    const outside = { l: line("Ø20", 500, 500) };
+    expect(excludeRegions([inside, outside], regions)).toEqual([outside]);
   });
 });

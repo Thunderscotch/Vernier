@@ -93,6 +93,9 @@ type S = {
   confirmOcr: boolean;
   confirmOpen: boolean;
   docQuery: string;
+  docFStatus: string;
+  docFVendor: string;
+  docFReviewer: string;
   qSel: number;
   qEditKey: string | null;
   qVal: string;
@@ -243,6 +246,9 @@ export default class Vernier extends React.Component<VernierProps, S> {
     confirmOcr: false,
     confirmOpen: false,
     docQuery: "",
+    docFStatus: "",
+    docFVendor: "",
+    docFReviewer: "",
     qSel: 0,
     qEditKey: null,
     qVal: "",
@@ -1977,8 +1983,21 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const base: any[] = this.state.docsData ?? [
       { no: "SPW-2214-A", t: "Bearing Housing Flange", v: "Shakti Precision Works", sh: "2", ch: "16", st: "review", stTxt: "NEEDS REVIEW · 7", rev: "A. Iyer", up: "2 min ago", live: true },
     ];
-    const rows = base.filter((d: any) => !q || d.no.toLowerCase().indexOf(q) >= 0 || d.t.toLowerCase().indexOf(q) >= 0 || d.v.toLowerCase().indexOf(q) >= 0);
-    return rows.map((d: any) =>
+    const { docFStatus, docFVendor, docFReviewer } = this.state;
+    const searched = base.filter((d: any) => !q || d.no.toLowerCase().indexOf(q) >= 0 || d.t.toLowerCase().indexOf(q) >= 0 || d.v.toLowerCase().indexOf(q) >= 0);
+    // Options reflect the search text (faceted-browse convention) but not the
+    // OTHER active facet filters — picking STATUS must not make VENDOR's own
+    // list shrink to only what's left after that pick.
+    const options = {
+      status: [...new Set(searched.map((d: any) => d.st))].sort(),
+      vendor: [...new Set(searched.map((d: any) => d.v).filter(Boolean))].sort(),
+      reviewer: [...new Set(searched.map((d: any) => d.rev).filter(Boolean))].sort(),
+    };
+    const rows = searched
+      .filter((d: any) => !docFStatus || d.st === docFStatus)
+      .filter((d: any) => !docFVendor || d.v === docFVendor)
+      .filter((d: any) => !docFReviewer || d.rev === docFReviewer);
+    const mapped = rows.map((d: any) =>
       Object.assign({}, d, {
         // Unguarded, an unknown status crashes the whole documents list.
         pillBg: (pill[d.st] || pill.queue)[0],
@@ -2007,6 +2026,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
         },
       }),
     );
+    return { rows: mapped, options };
   }
 
   // Upload-dialog bindings. Split out of renderVals to keep that method readable.
@@ -2083,8 +2103,14 @@ export default class Vernier extends React.Component<VernierProps, S> {
       // scope selector in sync either way this is clicked — otherwise the
       // canvas can end up highlighting a region the visible tab disagrees with.
       setPanelTab: {
-        chars: () => this.setRegionScope(s.regionScope === "title" ? "title" : "balloon"),
-        materials: () => this.setRegionScope("table"),
+        chars: () => {
+          if (s.reorderMode) this.toggleReorderMode();
+          this.setRegionScope(s.regionScope === "title" ? "title" : "balloon");
+        },
+        materials: () => {
+          if (s.reorderMode) this.toggleReorderMode();
+          this.setRegionScope("table");
+        },
       },
       tableCount: s.tables.length,
       tables: s.tables.map((t) => {
@@ -2372,6 +2398,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
     ]);
     const st = s.upStage;
     const stC = (i: number) => (st > i ? "var(--ink)" : st === i ? "#F25C05" : "var(--ink4)");
+    const docList = this.docsList();
     return {
       railW: effMin ? 54 : 200,
       railLabelDisp: effMin ? "none" : "block",
@@ -2604,8 +2631,16 @@ export default class Vernier extends React.Component<VernierProps, S> {
         .map((d: any) => ({ doc: d.no, meta: d.ch + " CHARS · " + d.sh + (Number(d.sh) === 1 ? " SHEET" : " SHEETS"), by: (d.rev || "—") + " · " + (d.up || "") })),
       docQuery: s.docQuery,
       onDocQuery: (e: any) => this.setState({ docQuery: e.target.value }),
-      docs: this.docsList(),
-      docCount: String(this.docsList().length),
+      docs: docList.rows,
+      docCount: String(docList.rows.length),
+      docFStatus: s.docFStatus,
+      docFVendor: s.docFVendor,
+      docFReviewer: s.docFReviewer,
+      docFilterOptions: docList.options,
+      onDocFStatus: (e: any) => this.setState({ docFStatus: e.target.value }),
+      onDocFVendor: (e: any) => this.setState({ docFVendor: e.target.value }),
+      onDocFReviewer: (e: any) => this.setState({ docFReviewer: e.target.value }),
+      clearDocFilters: () => this.setState({ docFStatus: "", docFVendor: "", docFReviewer: "" }),
       qRows,
       qTotal: String(qItems.length),
       qCleared: String(s.cleared),
@@ -2669,7 +2704,6 @@ export default class Vernier extends React.Component<VernierProps, S> {
         light: () => { this.setState({ themeOv: "light" }); this.apiSend("/api/settings", "PATCH", { theme: "light" }); },
         dark: () => { this.setState({ themeOv: "dark" }); this.apiSend("/api/settings", "PATCH", { theme: "dark" }); },
       },
-      copyApi: () => this.toast("API KEY COPIED"),
     };
   }
 

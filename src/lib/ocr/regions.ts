@@ -10,7 +10,10 @@ import type { OcrLine } from "./ocr";
 
 export type Bbox = { x0: number; y0: number; x1: number; y1: number };
 export type DetectedTable = { title: string; headers: string[]; rows: string[][]; bbox: Bbox };
-export type Regions = { title: Bbox | null; tables: DetectedTable[] };
+// excludeOnly: a table caption found with no reconstructable header (see
+// findTableRegions) — excluded from ballooning like a real table, but
+// carries no structured rows/headers for the MATERIALS tab.
+export type Regions = { title: Bbox | null; tables: DetectedTable[]; excludeOnly: Bbox[] };
 
 const TITLE_KEYWORDS = /^(SCALE|DRAWN|CHECKED|DATE|REV\.?|REVISION|APPROVED|DRG|DWG|TITLE|SHEET|PROJECT|CLIENT|DESIGNED)/i;
 const TABLE_HEADER_KEYWORDS = /^(BILL|SUMMARY|MARK|PROFILE|DESCRIPTION|QTY|QUANTITY|TOTAL|WT\.?|WEIGHT|SR\.?|NO\.?|MATERIAL|SIZE|LENGTH)$/i;
@@ -107,6 +110,56 @@ export function findTitleRegion(lines: OcrLine[], pageW: number, pageH: number):
   return b;
 }
 
+// Sheet border zone/grid-reference numbers — a standard drafting convention
+// (ISO 7200 / ASME Y14.1 zoning): bare index numbers running along the top
+// AND bottom margins (sometimes letters down the sides) so a detail can be
+// located by coordinate, e.g. "SEE B4". Verified on a real drawing: bare
+// "10".."16" sitting in a thin strip along both the top and bottom edges.
+// parseDrawingCallout accepts any bare small integer as a LIN dimension (see
+// TODOS.md's disclosed gap), so without this these become false balloons.
+// Deliberately narrow to avoid excluding a real dimension that happens to
+// sit near an edge: only BARE 1-2 digit numbers (no unit, no ±, no symbol —
+// a real dimension essentially never reads as a lone "11"), only within the
+// outermost margin strip (real drafting practice keeps that strip reserved
+// for the frame + zone marks, never real drawing content), and only when
+// enough of them line up to be a real strip, not one coincidental number.
+const ZONE_NUMBER = /^\d{1,2}$/;
+const BORDER_MARGIN_FRACTION = 0.03;
+const MIN_ZONE_HITS = 4;
+
+// Small — just enough for OCR position jitter on the SAME digit (e.g. a
+// duplicate 0deg/90deg read a few px apart), not placement slop: a zone
+// number's own balloon (if not excluded) would center exactly on this same
+// OcrLine cx/cy, no min-box-size slop to account for. Verified on real data
+// that too-generous a pad here coincidentally swallows an unrelated real
+// note whose balloon happens to sit a short vertical distance from a zone
+// digit purely by coincidence.
+const ZONE_HIT_PAD = 8;
+
+/**
+ * Bboxes to exclude for any border zone-reference strip found (top/bottom/
+ * left/right), or `[]`. One small padded box per zone-number hit — NOT one
+ * bbox spanning the whole strip — so a real note that happens to sit at a
+ * similar height/margin BETWEEN two zone marks (verified on real data: a
+ * bolt-spec note printed close to the bottom margin) isn't swept in just
+ * because it shares the strip's overall bounding box.
+ */
+export function findBorderZoneRegions(lines: OcrLine[], pageW: number, pageH: number): Bbox[] {
+  const marginY = pageH * BORDER_MARGIN_FRACTION;
+  const marginX = pageW * BORDER_MARGIN_FRACTION;
+  const bare = lines.filter((l) => ZONE_NUMBER.test(l.text.trim()));
+  const boxes: Bbox[] = [];
+  const collect = (hits: OcrLine[]) => {
+    if (hits.length < MIN_ZONE_HITS) return;
+    for (const l of hits) boxes.push({ x0: l.cx - l.w / 2 - ZONE_HIT_PAD, y0: l.cy - l.h / 2 - ZONE_HIT_PAD, x1: l.cx + l.w / 2 + ZONE_HIT_PAD, y1: l.cy + l.h / 2 + ZONE_HIT_PAD });
+  };
+  collect(bare.filter((l) => l.cy <= marginY));
+  collect(bare.filter((l) => l.cy >= pageH - marginY));
+  collect(bare.filter((l) => l.cx <= marginX));
+  collect(bare.filter((l) => l.cx >= pageW - marginX));
+  return boxes;
+}
+
 // Does this row look like a table header — not just 3 keywords sharing a
 // baseline (a legend or notes strip can do that), but 3+ keywords with
 // roughly-even x-spacing, the way real table columns are laid out.
@@ -170,9 +223,16 @@ const CAPTION_TO_HEADER_MAX_GAP = 40;
  * anchored on its own caption, and row-extension also stops the instant a
  * candidate row is itself a header row.
  */
-export function findTableRegions(lines: OcrLine[]): DetectedTable[] {
+// Row-gap cap for the exclude-only fallback below — generous vs
+// CAPTION_TO_HEADER_MAX_GAP (that one's confirming a HEADER sits close by;
+// this one's just bounding how far a garbled table's body plausibly runs).
+const FALLBACK_MAX_ROW_GAP = 120;
+const FALLBACK_MAX_ROWS = 30;
+
+export function findTableRegions(lines: OcrLine[]): { tables: DetectedTable[]; excludeOnly: Bbox[] } {
   const rows = groupRows(lines);
   const tables: DetectedTable[] = [];
+  const excludeOnly: Bbox[] = [];
   const claimed = new Set<OcrLine>();
 
   // Two unrelated tables can sit at the SAME row height side by side —
@@ -199,7 +259,46 @@ export function findTableRegions(lines: OcrLine[]): DetectedTable[] {
         break;
       }
     }
-    if (i === -1) continue; // caption with no recognizable header nearby: not a table we can reconstruct
+    if (i === -1) {
+      // Caption found, but the header row OCR'd too poorly to confirm a real
+      // grid (verified on real data: a "BILL OF MATERIALS" caption whose
+      // header cells read as "loc]"/"I ET 2 IE I WE" — only 1 keyword
+      // survives, short of MIN_HEADER_HITS). We can't reconstruct clean
+      // rows/columns, but the caption is still high-confidence proof a table
+      // sits here — its numeric cells (qty/weight/part-no) must not leak
+      // through as dimension balloons just because we can't parse them.
+      // Exclude-only: walk forward while rows keep landing near the caption,
+      // capped so a false caption match can't swallow the whole sheet.
+      const near = [...rows[c].filter(nearCaption)]; // captionLine itself is always a member of rows[c]
+      let k = c + 1,
+        lastCy = rows[c][0].cy,
+        absorbedRows = 0;
+      while (k < rows.length && absorbedRows < FALLBACK_MAX_ROWS) {
+        // A row with nothing near the caption (unrelated text elsewhere on a
+        // busy sheet, sorted into a row between the caption and the real
+        // table body purely by y-coincidence) must not abort the whole walk
+        // — skip it and keep going, as long as the GAP since the last row
+        // that actually had real content stays inside the cap. Verified on
+        // real data: a "MARK NO. / GRID LOCATION" row (unrelated, far to the
+        // left) sits between a BOM caption and its own garbled body.
+        if (rows[k][0].cy - lastCy > FALLBACK_MAX_ROW_GAP) break;
+        if (rows[k].some((l) => TABLE_CAPTION.test(l.text))) break; // the next real table's own caption
+        const row = rows[k].filter(nearCaption);
+        if (row.length && !row.some((l) => claimed.has(l))) {
+          near.push(...row);
+          lastCy = rows[k][0].cy;
+          absorbedRows++;
+        }
+        k++;
+      }
+      // Require at least 2 rows beyond the caption's own line before
+      // committing to exclusion — a caption sitting right above ONE
+      // unrelated, unevenly-spaced prose row (a coincidental keyword match,
+      // not a real table) must not swallow that prose. A genuine table,
+      // garbled or not, has a header row AND data rows following.
+      if (near.length > 1 && absorbedRows >= 2) excludeOnly.push(bboxOf(near));
+      continue;
+    }
 
     // Multi-line header: a continuation row (sub-labels like "Qty." "in"
     // "Kgs") sits just below the primary header row without matching the
@@ -297,11 +396,13 @@ export function findTableRegions(lines: OcrLine[]): DetectedTable[] {
     tables.push({ title, headers, rows: dataRows, bbox: bboxOf(allLines) });
     c = k - 1; // resume the caption scan after everything this table consumed
   }
-  return tables;
+  return { tables, excludeOnly };
 }
 
 export function detectRegions(lines: OcrLine[], pageW: number, pageH: number): Regions {
-  return { title: findTitleRegion(lines, pageW, pageH), tables: findTableRegions(lines) };
+  const { tables, excludeOnly } = findTableRegions(lines);
+  const zoneStrips = findBorderZoneRegions(lines, pageW, pageH);
+  return { title: findTitleRegion(lines, pageW, pageH), tables, excludeOnly: [...excludeOnly, ...zoneStrips] };
 }
 
 /**
@@ -312,10 +413,16 @@ export function detectRegions(lines: OcrLine[], pageW: number, pageH: number): R
  * Unlike a title field or a BOM row, a view's bbox covers most of the
  * ballooned dimension text on the sheet; excluding it would delete nearly
  * every balloon.
+ *
+ * `excludeOnly` bboxes (a table caption whose header couldn't be confidently
+ * parsed into real columns — see findTableRegions) exclude the same way a
+ * real captured table does, just without contributing structured rows to
+ * the MATERIALS tab.
  */
 export function inAnyRegion(l: OcrLine, regions: Regions): boolean {
   if (regions.title && inBbox(l.cx, l.cy, regions.title)) return true;
-  return regions.tables.some((t) => inBbox(l.cx, l.cy, t.bbox));
+  if (regions.tables.some((t) => inBbox(l.cx, l.cy, t.bbox))) return true;
+  return (regions.excludeOnly || []).some((b) => inBbox(l.cx, l.cy, b));
 }
 
 /**
@@ -325,6 +432,6 @@ export function inAnyRegion(l: OcrLine, regions: Regions): boolean {
  * table row can never become a balloon no matter which path produced it.
  */
 export function excludeRegions<T extends { l: OcrLine }>(pairs: T[], regions: Regions): T[] {
-  if (!regions.title && !regions.tables.length) return pairs; // no confident cluster: never drop real dimensions
+  if (!regions.title && !regions.tables.length && !regions.excludeOnly.length) return pairs; // no confident cluster: never drop real dimensions
   return pairs.filter((p) => !inAnyRegion(p.l, regions));
 }

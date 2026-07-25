@@ -7,6 +7,7 @@ const H1 = "font-family:'Archivo',sans-serif;font-stretch:125%;font-weight:700;f
 const SECTION = "font:600 10px 'IBM Plex Mono',monospace;letter-spacing:1.2px;color:var(--ink3)";
 const CARD = "background:var(--panel);border:1px solid var(--alloy);border-radius:8px";
 const ORANGE = "border:none;background:#F25C05;color:#FFFFFF;font:600 13.5px 'Instrument Sans',sans-serif;padding:9px 18px;border-radius:6px;cursor:pointer";
+const STATUS_LABEL: Record<string, string> = { review: "Needs Review", proc: "Processing", ok: "Verified", fail: "Failed", queue: "Queued" };
 
 /* ------------------------------------------------------------------ Dashboard */
 export function renderDashboard(v: any) {
@@ -122,9 +123,27 @@ export function renderDocuments(v: any) {
 
         <div style={sx("display:flex;gap:8px;margin-top:20px;align-items:center")}>
           <E as="input" value={v.docQuery} onChange={v.onDocQuery} placeholder="Search drawing no, title, vendor…" s="width:250px;box-sizing:border-box;padding:7px 11px;border:1px solid var(--alloy);border-radius:6px;font:500 12px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--panel);outline:none" f="outline:2px solid var(--blue);outline-offset:0" />
-          {["Status ▾", "Project ▾", "Vendor ▾", "Reviewer ▾"].map((l) => (
-            <E as="button" key={l} s={filterBtn} h="border:1px solid var(--alloy2)">{l}</E>
-          ))}
+          <select value={v.docFStatus} onChange={v.onDocFStatus} style={sx(filterBtn + ";appearance:none")}>
+            <option value="">Status ▾</option>
+            {v.docFilterOptions.status.map((st: string) => (
+              <option key={st} value={st}>{STATUS_LABEL[st] || st.toUpperCase()}</option>
+            ))}
+          </select>
+          <select value={v.docFVendor} onChange={v.onDocFVendor} style={sx(filterBtn + ";appearance:none")}>
+            <option value="">Vendor ▾</option>
+            {v.docFilterOptions.vendor.map((vn: string) => (
+              <option key={vn} value={vn}>{vn}</option>
+            ))}
+          </select>
+          <select value={v.docFReviewer} onChange={v.onDocFReviewer} style={sx(filterBtn + ";appearance:none")}>
+            <option value="">Reviewer ▾</option>
+            {v.docFilterOptions.reviewer.map((rv: string) => (
+              <option key={rv} value={rv}>{rv}</option>
+            ))}
+          </select>
+          {(v.docFStatus || v.docFVendor || v.docFReviewer) && (
+            <E as="button" onClick={v.clearDocFilters} s="border:none;background:transparent;color:var(--ink3);font:500 11px 'IBM Plex Mono',monospace;cursor:pointer;padding:4px 6px" h="color:var(--ink)">Clear filters</E>
+          )}
         </div>
 
         <div style={sx("margin-top:14px;" + CARD + ";overflow-x:auto")}>
@@ -455,13 +474,6 @@ export function renderSettings(v: any) {
         <div style={sx(SECTION + ";margin-top:28px")}>TEAM</div>
         <div style={sx("margin-top:10px;" + CARD + ";overflow:hidden")}>
           {(v.team as any[]).map((m, i) => member(m.initials, m.color, m.name, m.role, i === v.team.length - 1))}
-        </div>
-
-        <div style={sx(SECTION + ";margin-top:28px")}>API</div>
-        <div style={sx("margin-top:10px;" + CARD + ";padding:12px 16px;display:flex;align-items:center;gap:12px")}>
-          <span style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink)")}>vrn_live_••••••••••••7d2c</span>
-          <E as="button" onClick={v.copyApi} s="margin-left:auto;border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:600 11px 'Instrument Sans',sans-serif;padding:5px 11px;border-radius:5px;cursor:pointer" h="border:1px solid var(--alloy2);color:var(--ink)">Copy</E>
-          <E as="button" s="border:none;background:transparent;color:var(--ink2);font:600 11px 'Instrument Sans',sans-serif;padding:5px 6px;cursor:pointer" h="color:var(--ink)">Regenerate</E>
         </div>
       </div>
     </div>

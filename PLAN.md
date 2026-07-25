@@ -7,6 +7,74 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-07-25 — UI clickability audit + region-detection bug fixes
+
+User-reported bugs, investigated against real uploaded documents (STR1/STR4 family) via
+direct DB + OCR-cache inspection, not synthetic data:
+
+- **VIEWS tab was a dead ambient status, not a real tab.** Earlier this session it was
+  deliberately built as a non-interactive `<span>` (Design review: avoid false affordance).
+  User feedback: that read as broken, not deliberate. Made it a real tab — clicking it opens
+  Reorder (the only surface that lists/lets you act on views); CHARACTERISTICS/MATERIALS now
+  also exit Reorder when clicked, so exactly one tab reads active at a time.
+- **Documents-list Status/Vendor/Reviewer filters were decorative buttons with no `onClick`
+  at all.** Wired to real client-side filtering (`docsList()` now returns `{rows, options}`,
+  options computed from the search-filtered set so picking one facet doesn't shrink another's
+  choices). Dropped the "Project ▾" button entirely — no project field is even surfaced to
+  the client today, so faking a working dropdown for it would be worse than removing it.
+- **Removed the Settings screen's fake API-key section** (Copy/Regenerate) — no `apiKey`
+  field exists anywhere in the schema, and `copyApi` didn't even call the clipboard API. Pure
+  scaffolding with no backend; honest removal beats leaving a "for show" control up.
+- **Root cause, table detection missing a real BOM table (STR4):** `findTableRegions`
+  requires 2+ header keyword hits within a tight y-gap of the caption; that table's header
+  OCR'd as garbage ("loc]", "I ET 2 IE I WE"), so only 1 keyword survived and the whole table
+  was silently dropped — no structured capture AND no exclusion, so its own quantity/weight
+  numbers ("829", "185", "3636"...) leaked through as false LIN balloons. Fix: `Regions`
+  gained `excludeOnly: Bbox[]` — when a caption is found but its header can't be confidently
+  parsed, `findTableRegions` now walks forward (skipping unrelated interleaved OCR noise,
+  stopping on a real gap or the next caption) and still excludes that region from ballooning,
+  even though it can't contribute rows to the MATERIALS tab. Requires >=2 real rows beyond
+  the caption before committing, so a coincidental caption-keyword match over ordinary prose
+  doesn't silently swallow that prose.
+- **Root cause, "outline parameters" getting ballooned (STR1):** verified 0 of 92 real
+  balloons actually overlapped the detected title/table bboxes — the real title-block fields
+  were already excluded correctly. What leaked was bare sheet border zone/grid-reference
+  numbers ("10".."16" along the top AND bottom margins, a standard ISO 7200/ASME Y14.1
+  drafting convention), which `parseDrawingCallout` happily reads as LIN dimensions (a
+  variant of the already-disclosed "bare small integer" gap in TODOS.md). New
+  `findBorderZoneRegions`: bare 1-2 digit numbers clustered near a page edge (>=4 hits) get
+  a small padded exclusion box each — deliberately per-hit, not one strip-wide box, after a
+  real false-positive was caught in testing (a legitimate THD note's balloon happened to sit
+  near the same margin as a zone digit; one wide box would have swallowed it, per-hit boxes
+  don't).
+- Both region fixes are detection-logic only — they apply on the next `recheck` (mode
+  `"full"`), not retroactively to already-ballooned documents.
+- Verification: `tsc`, `vitest` (130 tests, 12 new/extended this batch), `eslint`, `next
+  build` all clean.
+
+## 2026-07-25 — Geometry-aware diagram-view detection cascade
+
+- Built the full approved `/autoplan` proposal for view detection on sheets with multiple
+  diagrams but no VIEW/SECTION/DETAIL caption text (the real trigger: an STR1-family sheet
+  with 6-7 sub-diagrams and zero labels). 3-tier cascade — label-anchored (existing) →
+  geometry-cluster (generalized `regions.ts` DBSCAN-family clustering to multi-cluster
+  output, optionally merged across real PDF vector-path or raster Canny+Hough line geometry)
+  → whitespace-band segmentation (recursive X/Y density-valley finding).
+- New `DrawingView` schema: `detectionMethod`/`confidence`/nullable `label`, `detectionKey`
+  (replaces `label` as the unique-constraint key — SQLite treats every NULL as distinct, so
+  cluster/whitespace views needed a real idempotent identity), `manualBbox` (protects a
+  user's manual edit from being overwritten by the next re-detection pass).
+- Manual Draw/Resize/Split/Delete canvas tools, gated behind Reorder mode. Fixed a real bug
+  along the way: `onSvgDown` never checked `reorderMode` before dispatching on `tool` —
+  harmless before Reorder had drag interactions of its own, load-bearing now.
+- Panel UI: hybrid decision per user — ambient "VIEWS `<N>`" status next to
+  CHARACTERISTICS/MATERIALS (kept the Reorder button as the actual edit-mode entry point,
+  rather than replacing it with a persistent 4th tab, which the user had explicitly rejected
+  earlier in the session). Superseded the same day — see the entry above.
+- Cut `GET /api/documents/{id}/regions` per DX review + user confirmation — the client
+  already computes this from loaded OCR lines, a second server path would just duplicate it.
+- Commit: `8092930`.
+
 ## 2026-07-21 — IMPLEMENTATION.md + PLAN.md established
 
 - Added `IMPLEMENTATION.md` (architecture reference) and this file, and required a
