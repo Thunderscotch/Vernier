@@ -7,6 +7,15 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-07-21 — IMPLEMENTATION.md + PLAN.md established
+
+- Added `IMPLEMENTATION.md` (architecture reference) and this file, and required a
+  `PLAN.md` entry per prompt going forward (see AGENTS.md). Expanded
+  `IMPLEMENTATION.md` with an end-to-end "recognition flow" walkthrough + Mermaid
+  diagram (upload → LOCATE/READ → region detection → PARSE → BALLOON → review loop)
+  and a full feature inventory (every screen, export format, admin capability) so it
+  reads as a complete reference, not just pipeline internals. Commits: `98de8c3`, `2c36134`.
+
 ## 2026-07-21 — Diagram-view reorder + per-screen routing
 
 - Added detection of multiple diagram views on one sheet (SECTION A-A, DETAIL B, etc. —
