@@ -1,5 +1,7 @@
 import type { OcrLine } from "./ocr";
-import { type Bbox, bboxOf } from "./regions";
+import { type Bbox, bboxOf, area, allClusters, MAX_REGION_AREA_FRACTION } from "./regions";
+import { mergeClustersByGeometry, type LineSegment } from "./geometry";
+import { detectWhitespaceBands } from "./whitespace-bands";
 
 // Detect separate "diagram views" that can coexist on ONE sheet (FRONT VIEW /
 // SECTION A-A / DETAIL B all on the same page) — NOT the multi-sheet gap
@@ -8,30 +10,71 @@ import { type Bbox, bboxOf } from "./regions";
 // reading-order numbering: zero detected views must leave numbering
 // unchanged (see computeNumbering in ../numbering.ts).
 //
-// Same philosophy as regions.ts's title/table detection: cheap, deterministic,
-// keyword-anchored. True geometric/visual view-boundary detection (actual
-// leader-line/polygon geometry) is a disclosed non-goal — it needs a vision
-// pass, which this product deliberately does not build without a separate
-// cost/latency decision (see TODOS.md).
+// Three cascading strategies, same "cheap, deterministic, disclosed gap not
+// silent wrong answer" philosophy as regions.ts's title/table detection —
+// each only engages when the one before it isn't confident enough:
+//   1. Label-anchored (keyword regex) — fast, high-precision, the ORIGINAL
+//      implementation of this file. Fails on sheets with no caption text.
+//   2. Geometry-cluster fallback — clusters dimension-callout centroids
+//      (same union-find family as regions.ts's own clustering), optionally
+//      merged across real drawing-line geometry (a leader/extension line
+//      bridging two clusters is evidence they're one diagram). Line geometry
+//      comes from vectorPaths.ts (PDF vector data, preferred) or
+//      raster-edges.ts (Canny+Hough on the raster image, fallback) — this
+//      module stays pure/IO-free, so the caller (tables.ts) extracts
+//      segments and passes them in; with none supplied, clustering still
+//      runs, just without geometry-assisted merging.
+//   3. Whitespace-band segmentation — last resort, no keyword or geometry
+//      signal at all, just "where's the empty space on this sheet."
+// A tier only runs if the one before it didn't produce a confident split
+// (fewer than 2 groups, or too many callouts left unassigned).
 
-export type DetectedView = { id: string; label: string; bbox: Bbox; anchorX: number; anchorY: number };
+export type DetectionMethod = "label" | "cluster" | "whitespace" | "manual";
 
-const VIEW_LABEL = /^(SECTION\s+[A-Z](\s*[-–]\s*[A-Z])?|DETAIL\s+[A-Z]\d?|VIEW\s+[A-Z]|(FRONT|TOP|BOTTOM|SIDE|REAR|LEFT|RIGHT|BACK)\s+VIEW|ELEVATION|ISOMETRIC)\b/i;
+export type DetectedView = {
+  id: string;
+  label: string | null;
+  bbox: Bbox;
+  anchorX: number;
+  anchorY: number;
+  detectionMethod: DetectionMethod;
+  confidence: number;
+};
+
+const VIEW_LABEL =
+  /^(SECTION\s+[A-Z](\s*[-–]\s*[A-Z])?|DETAIL\s+[A-Z]\d?|VIEW\s+[A-Z]|(FRONT|TOP|BOTTOM|SIDE|REAR|LEFT|RIGHT|BACK)\s+VIEW|ELEVATION|ISOMETRIC|PLAN|AUXILIARY\s+VIEW)\b/i;
+
+// A cluster/whitespace-detected view's dimension callouts can spread across
+// a large fraction of the sheet — same generous cutoff the label tier
+// already established, scaled to the page's own diagonal.
+function maxAssignRadius(pageW: number, pageH: number): number {
+  return Math.hypot(pageW, pageH) * 0.6;
+}
 
 function normLabel(text: string): string {
   return text.trim().toUpperCase().replace(/\s+/g, " ");
 }
 
 /**
- * Find every separate view on the sheet, or `[]` if none can be confidently
- * identified (no labels, or only one — a single container boxing the whole
- * sheet is nothing meaningful to reorder). Every dimension-callout line is
- * assigned to its NEAREST view label — not a tight cluster like the title
- * block uses, since a view's own dimensions can spread across a large
- * fraction of the sheet — with a generous radius cutoff (scaled to the
- * page's own diagonal) beyond which a line belongs to no view at all.
+ * Stable identity for upsert across re-detection runs — see tables.ts's
+ * detectAndPersistViews. Only meaningful for the auto-detected methods:
+ * label/cluster/whitespace views can recur across separate detection runs
+ * and must resolve to the SAME row, not a duplicate. A manual view has no
+ * "re-detection" concept at all (each Draw is a genuinely new view, never a
+ * re-run of a prior one) — its identity is just its own database id, chosen
+ * by the caller at creation time, not computed here.
  */
-export function detectViews(lines: OcrLine[], pageW: number, pageH: number): DetectedView[] {
+export function computeDetectionKey(method: "label" | "cluster" | "whitespace", sheet: number, anchorX: number, anchorY: number, label: string | null): string {
+  if (method === "label" && label) return normLabel(label);
+  // Bucketed centroid — small drift between re-detection runs (OCR jitter, a
+  // few callouts added/removed) still lands in the same bucket; genuinely
+  // different clusters don't collide. Bucket size matches DEDUP_RADIUS above.
+  return `${method}:${sheet}:${Math.round(anchorX / 40)}:${Math.round(anchorY / 40)}`;
+}
+
+// Tier 1: label-anchored. Returns `[]` if fewer than 2 confident labels — a
+// single container boxing the whole sheet is nothing meaningful to reorder.
+function detectLabelViews(lines: OcrLine[], pageW: number, pageH: number): DetectedView[] {
   const hits = lines.filter((l) => VIEW_LABEL.test(l.text.trim()));
   if (!hits.length) return [];
 
@@ -46,7 +89,7 @@ export function detectViews(lines: OcrLine[], pageW: number, pageH: number): Det
   }
   if (labels.length < 2) return [];
 
-  const maxRadius = Math.hypot(pageW, pageH) * 0.6;
+  const maxRadius = maxAssignRadius(pageW, pageH);
   const memberPts: OcrLine[][] = labels.map(() => []);
   for (const l of lines) {
     let best = -1,
@@ -68,15 +111,107 @@ export function detectViews(lines: OcrLine[], pageW: number, pageH: number): Det
       bbox: bboxOf([label, ...memberPts[i]]),
       anchorX: label.cx,
       anchorY: label.cy,
+      detectionMethod: "label" as const,
+      confidence: 1,
     }))
     .sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX);
 }
 
+// Tier 2: geometry-cluster fallback. Clusters line centroids directly (no
+// keyword needed), optionally merging clusters that share a bridging line
+// segment. A cluster whose bbox swallows most of the sheet is rejected as a
+// degenerate mega-cluster (same reasoning + threshold as regions.ts's own
+// title-block area guard) rather than returned as one meaningless view.
+function detectClusterViews(lines: OcrLine[], pageW: number, pageH: number, segments: LineSegment[]): DetectedView[] {
+  const EPS = Math.hypot(pageW, pageH) * 0.05;
+  const MIN_PTS = 3;
+  const clusters = allClusters(lines, EPS, MIN_PTS);
+  if (clusters.length < 2) return [];
+
+  const bboxes = clusters.map((c) => bboxOf(c));
+  const pageArea = pageW * pageH;
+  const groups = mergeClustersByGeometry(bboxes, segments);
+
+  const views: DetectedView[] = [];
+  let i = 0;
+  for (const group of groups) {
+    const memberLines = group.flatMap((idx) => clusters[idx]);
+    const bbox = bboxOf(memberLines);
+    if (area(bbox) > pageArea * MAX_REGION_AREA_FRACTION) continue; // degenerate mega-cluster, reject
+    const anchor = bboxOf(memberLines);
+    views.push({
+      id: "v" + i++,
+      label: null,
+      bbox,
+      anchorX: (anchor.x0 + anchor.x1) / 2,
+      anchorY: (anchor.y0 + anchor.y1) / 2,
+      detectionMethod: "cluster",
+      confidence: 0.7,
+    });
+  }
+  if (views.length < 2) return [];
+  return views.sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX);
+}
+
+// Tier 3: whitespace-band segmentation, last resort — no keyword or geometry
+// signal, just recursive density-gap splitting (see whitespace-bands.ts).
+function detectWhitespaceViews(lines: OcrLine[]): DetectedView[] {
+  const bands = detectWhitespaceBands(lines);
+  if (bands.length < 2) return [];
+  return bands
+    .map((bbox, i) => ({
+      id: "v" + i,
+      label: null,
+      bbox,
+      anchorX: (bbox.x0 + bbox.x1) / 2,
+      anchorY: (bbox.y0 + bbox.y1) / 2,
+      detectionMethod: "whitespace" as const,
+      confidence: 0.4,
+    }))
+    .sort((a, b) => a.anchorY - b.anchorY || a.anchorX - b.anchorX);
+}
+
+// A tier's result counts as "confident enough" only if most lines actually
+// landed inside some view — a split that leaves most of the sheet unassigned
+// isn't a real answer, try the next tier instead.
+function unassignedFraction(lines: OcrLine[], views: DetectedView[], pageW: number, pageH: number): number {
+  if (!lines.length) return 0;
+  let unassigned = 0;
+  for (const l of lines) if (assignViewId(l.cx, l.cy, views, pageW, pageH) == null) unassigned++;
+  return unassigned / lines.length;
+}
+
+/**
+ * Find every separate view on the sheet via the 3-tier cascade, or `[]` if
+ * none can be confidently identified by any tier. `segments` (optional) are
+ * real drawing-line geometry already extracted by the caller — see the file
+ * header for where they come from; omitting them just means tier 2 skips
+ * geometry-assisted cluster merging, it still runs.
+ */
+export function detectViews(lines: OcrLine[], pageW: number, pageH: number, segments: LineSegment[] = []): DetectedView[] {
+  const label = detectLabelViews(lines, pageW, pageH);
+  if (label.length >= 2 && unassignedFraction(lines, label, pageW, pageH) <= 0.2) return label;
+
+  const cluster = detectClusterViews(lines, pageW, pageH, segments);
+  if (cluster.length >= 2 && unassignedFraction(lines, cluster, pageW, pageH) <= 0.2) return cluster;
+
+  const whitespace = detectWhitespaceViews(lines);
+  if (whitespace.length >= 2) return whitespace;
+
+  // Nothing confident from any tier — prefer whatever partial result exists
+  // (label > cluster) over nothing, but only if it found at least 2 views;
+  // otherwise a fully-empty result (numbering falls back to plain reading
+  // order) is the honest answer.
+  if (label.length >= 2) return label;
+  if (cluster.length >= 2) return cluster;
+  return [];
+}
+
 /** Nearest view a point belongs to (by anchor distance, same radius cutoff as detection), or null. */
-export function assignViewId(cx: number, cy: number, views: DetectedView[], pageW: number, pageH: number): string | null {
+export function assignViewId(cx: number, cy: number, views: { id: string; anchorX: number; anchorY: number }[], pageW: number, pageH: number): string | null {
   if (!views.length) return null;
-  const maxRadius = Math.hypot(pageW, pageH) * 0.6;
-  let best: DetectedView | null = null,
+  const maxRadius = maxAssignRadius(pageW, pageH);
+  let best: { id: string; anchorX: number; anchorY: number } | null = null,
     bestDist = Infinity;
   for (const v of views) {
     const d = Math.hypot(v.anchorX - cx, v.anchorY - cy);

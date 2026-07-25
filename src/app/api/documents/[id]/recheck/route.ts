@@ -61,6 +61,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     // applied uniformly here too, clicking "Re-recognize" would silently
     // reintroduce the exact spurious callouts the grammar path excludes.
     const regions = await detectAndPersistTables(doc.id, 1, lines, doc.imageW || 1400, doc.imageH || 950);
+    // No lineSegments here (unlike the initial pipeline) — the extraction
+    // method used at upload time isn't persisted (a disclosed TODOS.md gap),
+    // so recheck can't reliably know whether to re-extract PDF vector paths
+    // or raster-edge-detect. Purely additive omission: the geometry-cluster
+    // tier still runs on centroids alone, just without cross-cluster merging.
     views = await detectAndPersistViews(doc.id, 1, lines, doc.imageW || 1400, doc.imageH || 950);
     if (mode === "search") {
       const hits = matchLines(lines, query!, scope);
@@ -142,11 +147,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       const all0 = await tx.characteristic.findMany({ where: { documentId: id } });
       const viewIdOf = new Map(all0.map((c) => [c.id, assignViewId(c.boxX + c.boxW / 2, c.boxY + c.boxH / 2, views, imgW, imgH)]));
       const numbering = computeNumbering(all0.map((c) => ({ id: c.id, sheet: c.sheet, x: c.boxX, y: c.boxY, viewId: viewIdOf.get(c.id) })), views);
-      const nOf = new Map(numbering.map((it) => [it.id, it.n]));
+      const numOf = new Map(numbering.map((it) => [it.id, it]));
       for (const c of all0) {
-        const n = nOf.get(c.id)!;
+        const { n, viewLocalN } = numOf.get(c.id)!;
         const viewId = viewIdOf.get(c.id) ?? null;
-        if (c.n !== n || c.viewId !== viewId) await tx.characteristic.update({ where: { id: c.id }, data: { n, viewId } });
+        if (c.n !== n || c.viewId !== viewId || c.viewLocalN !== viewLocalN) await tx.characteristic.update({ where: { id: c.id }, data: { n, viewId, viewLocalN } });
       }
     }
 

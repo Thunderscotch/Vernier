@@ -5,6 +5,8 @@ import { toDrawingImage, pdfRenderScale } from "./raster";
 import { ocrLines, type OcrLine } from "./ocr";
 import { putOcrLines } from "./cache";
 import { vectorLines, analyzePdf } from "./vector";
+import { vectorPathSegments } from "./vectorPaths";
+import { rasterEdgeSegments } from "./raster-edges";
 import { detectAndPersistTables, detectAndPersistViews, ballooningPairs } from "./tables";
 import { assignViewId } from "./views";
 import { computeNumbering } from "@/lib/numbering";
@@ -102,18 +104,29 @@ export async function runPipeline(
     await setJob(jobId, { stage: 1, pct: 46 });
     const isPdf = /pdf/i.test(opts.mime || "") || /\.pdf$/i.test(opts.filePath);
     let lines;
+    let renderScale = 1;
     if (opts.method === "vector" && isPdf) {
       // Native text: the values are already in the file, exact. No OCR.
       // Scale must match the render above or the boxes land in the wrong place.
       const pages = await analyzePdf(opts.filePath);
       const p0 = pages[0];
-      lines = await vectorLines(opts.filePath, 1, p0 ? pdfRenderScale(p0.widthPt) : 1);
+      renderScale = p0 ? pdfRenderScale(p0.widthPt) : 1;
+      lines = await vectorLines(opts.filePath, 1, renderScale);
     } else {
       lines = await ocrLines(pngPath);
     }
     await putOcrLines(documentId, pngPath, lines).catch(() => {
       /* cache is an optimization: a failed write must not fail the upload */
     });
+    // Real drawing-line geometry for the view-detection geometry-cluster
+    // tier — the PDF's own vector path data when there is one (deterministic,
+    // no extra dependency), else a raster edge-detection fallback. Never
+    // load-bearing: on any failure this degrades to [], and view detection's
+    // cascade just falls through to the whitespace-band tier instead.
+    const lineSegments =
+      opts.method === "vector" && isPdf
+        ? await vectorPathSegments(opts.filePath, 1, renderScale).catch(() => [])
+        : await rasterEdgeSegments(pngPath).catch(() => []);
     // Title-block fields and BOM/table rows read perfectly (especially via
     // the vector path) and would otherwise become spurious dimension
     // balloons — a bare "31.0" in a materials table parses as a valid LIN.
@@ -122,7 +135,7 @@ export async function runPipeline(
     // Separate diagram views on this ONE sheet (FRONT VIEW / SECTION A-A /
     // DETAIL B, etc) — distinct from multi-sheet. Purely additive: with no
     // views detected, computeNumbering below reduces to plain reading order.
-    const views = await detectAndPersistViews(documentId, 1, lines, width, height);
+    const views = await detectAndPersistViews(documentId, 1, lines, width, height, lineSegments);
     const placedRaw = placeParsed(ballooningPairs(parsePairs(lines), regions));
 
     // BALLOON — number in reading order (top→bottom, left→right), grouped by
@@ -135,13 +148,13 @@ export async function runPipeline(
       viewId: assignViewId(x.boxX + x.boxW / 2, x.boxY + x.boxH / 2, views, width, height),
     }));
     const numbering = computeNumbering(withView.map((x) => ({ id: String(x._idx), sheet: 1, x: x.boxX, y: x.boxY, viewId: x.viewId })), views);
-    const nOf = new Map(numbering.map((it) => [it.id, it.n]));
-    const placed = withView.map((x) => ({ ...x, n: nOf.get(String(x._idx))! }));
+    const numOf = new Map(numbering.map((it) => [it.id, it]));
+    const placed = withView.map((x) => ({ ...x, n: numOf.get(String(x._idx))!.n, viewLocalN: numOf.get(String(x._idx))!.viewLocalN }));
 
     if (placed.length) {
       await prisma.characteristic.createMany({
         data: placed.map((x) => ({
-          documentId, n: x.n, sheet: 1, viewId: x.viewId, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
+          documentId, n: x.n, sheet: 1, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
           tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
           boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
           raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,

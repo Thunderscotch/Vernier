@@ -19,6 +19,7 @@ import { parseDrawingCallout } from "@/lib/ocr/parse";
 import { detectRegions, inAnyRegion, inBbox } from "@/lib/ocr/regions";
 import { detectViews, assignViewId } from "@/lib/ocr/views";
 import { computeNumbering } from "@/lib/numbering";
+import { resolveCanvasAction } from "@/lib/canvasDispatch";
 
 export type Char = {
   id: string;
@@ -41,6 +42,7 @@ export type Char = {
   disp?: string;
   manual?: boolean;
   viewId?: string | null;
+  viewLocalN?: number | null;
 };
 
 type Rgx = {
@@ -115,13 +117,24 @@ type S = {
   regionScope: "balloon" | "table" | "title";
   tables: { title: string; headers: string[]; rows: string[][]; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
   // Diagram views detected on the sheet (FRONT VIEW / SECTION A-A, etc — see
-  // lib/ocr/views.ts), each ordered for per-view balloon numbering. Entering
-  // reorderMode shows them as clickable canvas containers; viewSel is the
-  // user's click order (view ids), separate from `multi` (balloon selection).
-  views: { id: string; label: string; order: number; bbox: { x0: number; y0: number; x1: number; y1: number }; anchorX: number; anchorY: number }[];
+  // lib/ocr/views.ts's label/cluster/whitespace cascade), each ordered for
+  // per-view balloon numbering. Entering reorderMode shows them as clickable
+  // canvas containers; viewSel is the user's click order (view ids),
+  // separate from `multi` (balloon selection).
+  views: { id: string; label: string | null; order: number; bbox: { x0: number; y0: number; x1: number; y1: number }; anchorX: number; anchorY: number; detectionMethod: string; confidence: number }[];
   reorderMode: boolean;
   viewSel: string[];
   viewHov: string | null;
+  // The sub-tool active while in reorder mode (Draw/Resize/Split/Delete),
+  // independent of the main canvas `tool` — see onSvgDown/resolveCanvasAction.
+  reorderTool: "draw" | "resize" | "split" | "delete" | null;
+  // The main tool snapshotted on entering reorder mode, restored on exit —
+  // so the tool rail never lies about what a drag will do once reorder ends.
+  preReorderTool: string | null;
+  // In-progress Draw/Resize/Split drag, drawn as a live preview on the canvas.
+  reorderDrag: Drag;
+  // Which existing view a Resize/Split drag targets (null while Drawing a new one).
+  reorderDragViewId: string | null;
   rechecking: boolean;
   searchOpen: boolean;
   searchQ: string;
@@ -254,6 +267,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
     reorderMode: false,
     viewSel: [],
     viewHov: null,
+    reorderTool: null,
+    preReorderTool: null,
+    reorderDrag: null,
+    reorderDragViewId: null,
     rechecking: false,
     searchOpen: false,
     searchQ: "",
@@ -313,6 +330,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
             reorderMode: false,
             viewSel: [],
             viewHov: null,
+            reorderTool: null,
+            preReorderTool: null,
+            reorderDrag: null,
+            reorderDragViewId: null,
             panelTab: "chars",
             regionScope: "balloon",
             sheet: 1,
@@ -497,7 +518,11 @@ export default class Vernier extends React.Component<VernierProps, S> {
   }
   pushUndo() {
     const s = this.state;
-    this.undoStack.push(JSON.stringify({ chars: s.chars, rgx: s.rgx, cleared: s.cleared }));
+    // Snapshots client state only — a Draw/Resize/Split/Delete's server-side
+    // POST/PATCH/DELETE to /api/views does NOT get undone by this, same
+    // pre-existing gap as chars never round-tripping an undo to the server,
+    // now covering `views` too (disclosed in TODOS.md).
+    this.undoStack.push(JSON.stringify({ chars: s.chars, rgx: s.rgx, cleared: s.cleared, views: s.views }));
     if (this.undoStack.length > 60) this.undoStack.shift();
   }
   doUndo() {
@@ -507,7 +532,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       return;
     }
     const o = JSON.parse(j);
-    this.setState({ chars: o.chars, rgx: o.rgx, cleared: o.cleared, saved: this.nowStamp() });
+    this.setState({ chars: o.chars, rgx: o.rgx, cleared: o.cleared, views: o.views ?? this.state.views, saved: this.nowStamp() });
     this.toast("UNDONE");
   }
   mut(fn: (chars: Char[]) => void, extra?: Partial<S>) {
@@ -726,15 +751,19 @@ export default class Vernier extends React.Component<VernierProps, S> {
     this.toast("VERIFIED WITH OVERRIDE — LOGGED");
   }
   renumber() {
-    const items = computeNumbering(this.state.chars.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })));
-    const nOf = new Map(items.map((it) => [it.id, it.n]));
+    const viewOrders = this.state.views.map((v) => ({ id: v.id, order: v.order }));
+    const items = computeNumbering(this.state.chars.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })), viewOrders);
+    const numOf = new Map(items.map((it) => [it.id, it]));
     this.mut((chars) => {
       chars.forEach((c) => {
-        const n = nOf.get(c.id);
-        if (n != null) c.n = n;
+        const it = numOf.get(c.id);
+        if (it) {
+          c.n = it.n;
+          c.viewLocalN = it.viewLocalN;
+        }
       });
     });
-    this.apiSend("/api/characteristics", "PATCH", { items });
+    this.apiSend("/api/characteristics", "PATCH", { items: items.map((it) => ({ id: it.id, n: it.n, viewLocalN: it.viewLocalN })) });
     this.toast("RENUMBERED IN READING ORDER");
   }
   addChar(box: number[], bal: number[]) {
@@ -782,9 +811,16 @@ export default class Vernier extends React.Component<VernierProps, S> {
     this.pushUndo();
     // Keep numbers contiguous: renumber the survivors in reading order.
     const remaining = this.state.chars.filter((c) => c.id !== id).map((c) => ({ ...c }));
-    const items = computeNumbering(remaining.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })));
-    const nOf = new Map(items.map((it) => [it.id, it.n]));
-    remaining.forEach((c) => (c.n = nOf.get(c.id) ?? c.n));
+    const viewOrders = this.state.views.map((v) => ({ id: v.id, order: v.order }));
+    const items = computeNumbering(remaining.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })), viewOrders);
+    const numOf = new Map(items.map((it) => [it.id, it]));
+    remaining.forEach((c) => {
+      const it = numOf.get(c.id);
+      if (it) {
+        c.n = it.n;
+        c.viewLocalN = it.viewLocalN;
+      }
+    });
     this.setState((prev) => ({
       chars: remaining,
       selId: prev.selId === id ? null : prev.selId,
@@ -793,7 +829,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       saved: this.nowStamp(),
     }));
     this.apiSend(`/api/characteristics/${id}`, "DELETE", {});
-    if (items.length) this.apiSend("/api/characteristics", "PATCH", { items });
+    if (items.length) this.apiSend("/api/characteristics", "PATCH", { items: items.map((it) => ({ id: it.id, n: it.n, viewLocalN: it.viewLocalN })) });
     this.toast("BALLOON " + target.n + " REMOVED");
   }
   recheck(mode: "missed" | "full") {
@@ -857,10 +893,22 @@ export default class Vernier extends React.Component<VernierProps, S> {
     if (!s.ocrLines) return [];
     return detectViews(s.ocrLines, this.docW(), this.docH()).map((v, i) => ({ ...v, order: i }));
   }
+  // Reorder mode owns the canvas exclusively while active (see
+  // resolveCanvasAction/onSvgDown) — snapshot the main tool on entry and
+  // restore it on exit, so the tool rail never lies about what a drag will
+  // do once reorder ends. Defaults to Draw so a first-time user can start
+  // drawing containers immediately.
   toggleReorderMode() {
     const entering = !this.state.reorderMode;
-    this.setState({ reorderMode: entering, viewSel: [], viewHov: null });
-    if (entering && !this.state.ocrLines && !this.state.ocrWarming) this.loadOcrLines();
+    if (entering) {
+      this.setState({ reorderMode: true, viewSel: [], viewHov: null, preReorderTool: this.state.tool, reorderTool: "draw", reorderDrag: null, reorderDragViewId: null });
+      if (!this.state.ocrLines && !this.state.ocrWarming) this.loadOcrLines();
+    } else {
+      this.setState({ reorderMode: false, viewSel: [], viewHov: null, tool: (this.state.preReorderTool as any) || "select", preReorderTool: null, reorderTool: null, reorderDrag: null, reorderDragViewId: null });
+    }
+  }
+  setReorderTool(t: "draw" | "resize" | "split" | "delete") {
+    this.setState({ reorderTool: t, reorderDrag: null, reorderDragViewId: null });
   }
   toggleViewSelect(id: string) {
     this.setState((prev) => ({ viewSel: prev.viewSel.includes(id) ? prev.viewSel.filter((v) => v !== id) : [...prev.viewSel, id] }));
@@ -878,17 +926,21 @@ export default class Vernier extends React.Component<VernierProps, S> {
     if (!id || all.length < 2) return;
     const rest = all.filter((v) => !s.viewSel.includes(v.id)).sort((a, b) => a.order - b.order);
     const ordered = [...s.viewSel.map((vid) => all.find((v) => v.id === vid)!), ...rest];
-    const items = ordered.map((v, i) => ({ label: v.label, bbox: v.bbox, anchorX: v.anchorX, anchorY: v.anchorY, order: i }));
+    const items = ordered.map((v, i) => ({ label: v.label, detectionMethod: v.detectionMethod, bbox: v.bbox, anchorX: v.anchorX, anchorY: v.anchorY, order: i }));
     fetch("/api/views", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: id, sheet: 1, items }) })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .then((res) => {
         const persisted: S["views"] = res.views || [];
         const withView = this.state.chars.map((c) => ({ ...c, viewId: assignViewId(c.box[0] + c.box[2] / 2, c.box[1] + c.box[3] / 2, persisted, this.docW(), this.docH()) }));
-        const numbering = computeNumbering(withView.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })), persisted);
-        const nOf = new Map(numbering.map((it) => [it.id, it.n]));
-        const nextChars = withView.map((c) => ({ ...c, n: nOf.get(c.id) ?? c.n }));
-        this.setState({ chars: nextChars, views: persisted, reorderMode: false, viewSel: [] });
-        this.apiSend("/api/characteristics", "PATCH", { items: nextChars.map((c) => ({ id: c.id, n: c.n, viewId: c.viewId })) });
+        const viewOrders = persisted.map((v) => ({ id: v.id, order: v.order }));
+        const numbering = computeNumbering(withView.map((c) => ({ id: c.id, sheet: c.sheet, x: c.box[0], y: c.box[1], viewId: c.viewId })), viewOrders);
+        const numOf = new Map(numbering.map((it) => [it.id, it]));
+        const nextChars = withView.map((c) => {
+          const it = numOf.get(c.id);
+          return it ? { ...c, n: it.n, viewLocalN: it.viewLocalN } : c;
+        });
+        this.setState({ chars: nextChars, views: persisted, reorderMode: false, viewSel: [], tool: (this.state.preReorderTool as any) || "select", preReorderTool: null, reorderTool: null });
+        this.apiSend("/api/characteristics", "PATCH", { items: nextChars.map((c) => ({ id: c.id, n: c.n, viewId: c.viewId, viewLocalN: c.viewLocalN })) });
         this.toast("RENUMBERED BY VIEW");
       })
       .catch(() => this.toast("COULD NOT SAVE VIEW ORDER"));
@@ -1166,6 +1218,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
   }
   onSvgDown(e: React.MouseEvent) {
     const s = this.state;
+    if (resolveCanvasAction(s.reorderMode, s.tool) === "reorder") {
+      this.onReorderSvgDown(e);
+      return;
+    }
     if (s.tool === "add") {
       // Keep start/end in closures — never read this.state.addBox mid-drag
       // (setState is async; the start point may not be committed yet → NaN).
@@ -1253,6 +1309,165 @@ export default class Vernier extends React.Component<VernierProps, S> {
       return;
     }
     this.setState({ selId: null, multi: [] });
+  }
+  // Reorder mode's own canvas dispatch — only ever reached via the
+  // resolveCanvasAction gate above, never falls through to add/lasso/pan.
+  // Only the "draw" tool acts on empty canvas (create a new container);
+  // resize/split/delete act on an EXISTING container, started from that
+  // container's own mousedown (onViewContainerDown), not here.
+  onReorderSvgDown(e: React.MouseEvent) {
+    const s = this.state;
+    if (s.reorderTool !== "draw") return;
+    const p = this.svgPt(e);
+    let ex = p.x,
+      ey = p.y;
+    this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: p.x, y2: p.y }, reorderDragViewId: null });
+    const mv = (ev: MouseEvent) => {
+      const q = this.svgPt(ev);
+      ex = q.x;
+      ey = q.y;
+      this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+      this.setState({ reorderDrag: null });
+      if (Math.abs(ex - p.x) < 8 || Math.abs(ey - p.y) < 8) return; // tiny drag, ignore
+      this.drawView({ x1: p.x, y1: p.y, x2: ex, y2: ey });
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
+  }
+  // A container's own mousedown while in reorder mode — routes to whichever
+  // sub-tool is active. "draw" (the default) falls through to the original
+  // click-to-order-selection behavior: clicking an EXISTING container while
+  // Draw is active still selects it for Apply Order, it just doesn't start a
+  // nested draw (that only happens from empty canvas, see onReorderSvgDown).
+  onViewContainerDown(v: S["views"][number], e: React.MouseEvent) {
+    e.stopPropagation();
+    const s = this.state;
+    if (s.reorderTool === "delete") this.deleteView(v.id);
+    else if (s.reorderTool === "resize") this.startResizeView(v, e);
+    else if (s.reorderTool === "split") this.startSplitView(v, e);
+    else this.toggleViewSelect(v.id);
+  }
+  // Overlap ratio relative to the SMALLER of the two boxes — a small manual
+  // correction fully inside a large auto-detected box should still count as
+  // "replacing" it, not be judged against the big box's own area.
+  private bboxOverlapFraction(a: { x0: number; y0: number; x1: number; y1: number }, b: { x0: number; y0: number; x1: number; y1: number }): number {
+    const ix0 = Math.max(a.x0, b.x0),
+      iy0 = Math.max(a.y0, b.y0),
+      ix1 = Math.min(a.x1, b.x1),
+      iy1 = Math.min(a.y1, b.y1);
+    const iw = Math.max(0, ix1 - ix0),
+      ih = Math.max(0, iy1 - iy0);
+    const inter = iw * ih;
+    const aArea = Math.max(1, (a.x1 - a.x0) * (a.y1 - a.y0));
+    const bArea = Math.max(1, (b.x1 - b.x0) * (b.y1 - b.y0));
+    return inter / Math.min(aArea, bArea);
+  }
+  // Manual edits are destructive: a Draw/Resize/Split that substantially
+  // overlaps an existing (different) view replaces it rather than coexisting
+  // ambiguously — a container can't have two conflicting identities for the
+  // same drawn area.
+  replaceOverlappingViews(bbox: { x0: number; y0: number; x1: number; y1: number }, excludeId: string) {
+    const toRemove = this.state.views.filter((v) => v.id !== excludeId && this.bboxOverlapFraction(bbox, v.bbox) > 0.3);
+    if (!toRemove.length) return;
+    this.setState((prev) => ({ views: prev.views.filter((v) => !toRemove.some((r) => r.id === v.id)) }));
+    toRemove.forEach((v) => fetch(`/api/views/${v.id}`, { method: "DELETE" }).catch(() => {}));
+  }
+  drawView(a: { x1: number; y1: number; x2: number; y2: number }) {
+    const docId = this.state.activeDoc?.id || this.liveDocId;
+    if (!docId) return;
+    const bbox = { x0: Math.min(a.x1, a.x2), y0: Math.min(a.y1, a.y2), x1: Math.max(a.x1, a.x2), y1: Math.max(a.y1, a.y2) };
+    const id = "view" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const order = this.state.views.length;
+    const optimistic: S["views"][number] = { id, label: null, order, bbox, anchorX: (bbox.x0 + bbox.x1) / 2, anchorY: (bbox.y0 + bbox.y1) / 2, detectionMethod: "manual", confidence: 1 };
+    this.setState((prev) => ({ views: [...prev.views, optimistic] }));
+    this.replaceOverlappingViews(bbox, id);
+    fetch("/api/views", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ documentId: docId, sheet: 1, id, bbox, order }) })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .catch(() => {
+        this.setState((prev) => ({ views: prev.views.filter((v) => v.id !== id) }));
+        this.toast("COULD NOT CREATE VIEW");
+      });
+  }
+  deleteView(id: string) {
+    this.setState((prev) => ({ views: prev.views.filter((v) => v.id !== id), viewSel: prev.viewSel.filter((x) => x !== id) }));
+    fetch(`/api/views/${id}`, { method: "DELETE" }).catch(() => {});
+  }
+  resizeView(id: string, bbox: { x0: number; y0: number; x1: number; y1: number }) {
+    this.setState((prev) => ({
+      views: prev.views.map((v) => (v.id === id ? { ...v, bbox, anchorX: (bbox.x0 + bbox.x1) / 2, anchorY: (bbox.y0 + bbox.y1) / 2, detectionMethod: "manual", confidence: 1 } : v)),
+    }));
+    this.replaceOverlappingViews(bbox, id);
+    fetch(`/api/views/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "resize", bbox }) }).catch(() => this.toast("COULD NOT SAVE RESIZE"));
+  }
+  startResizeView(v: S["views"][number], e: React.MouseEvent) {
+    const p = this.svgPt(e);
+    let ex = p.x,
+      ey = p.y;
+    this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: p.x, y2: p.y }, reorderDragViewId: v.id });
+    const mv = (ev: MouseEvent) => {
+      const q = this.svgPt(ev);
+      ex = q.x;
+      ey = q.y;
+      this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+      this.setState({ reorderDrag: null, reorderDragViewId: null });
+      const bbox = { x0: Math.min(p.x, ex), y0: Math.min(p.y, ey), x1: Math.max(p.x, ex), y1: Math.max(p.y, ey) };
+      if (bbox.x1 - bbox.x0 < 8 || bbox.y1 - bbox.y0 < 8) return;
+      this.resizeView(v.id, bbox);
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
+  }
+  // Bisects a view along whichever axis the drag is closer to (a mostly-
+  // vertical drag draws a horizontal cut, and vice versa) — deletes the
+  // original and creates two new manual views via the same drawView path,
+  // so a split is just "delete + two draws," not a fourth code path.
+  splitView(v: S["views"][number], drag: { x1: number; y1: number; x2: number; y2: number }) {
+    const b = v.bbox;
+    const dx = Math.abs(drag.x2 - drag.x1),
+      dy = Math.abs(drag.y2 - drag.y1);
+    let boxA: { x0: number; y0: number; x1: number; y1: number }, boxB: { x0: number; y0: number; x1: number; y1: number };
+    if (dy >= dx) {
+      const cutY = (drag.y1 + drag.y2) / 2;
+      if (cutY <= b.y0 + 8 || cutY >= b.y1 - 8) return; // cut outside the box: not a real split
+      boxA = { x0: b.x0, y0: b.y0, x1: b.x1, y1: cutY };
+      boxB = { x0: b.x0, y0: cutY, x1: b.x1, y1: b.y1 };
+    } else {
+      const cutX = (drag.x1 + drag.x2) / 2;
+      if (cutX <= b.x0 + 8 || cutX >= b.x1 - 8) return;
+      boxA = { x0: b.x0, y0: b.y0, x1: cutX, y1: b.y1 };
+      boxB = { x0: cutX, y0: b.y0, x1: b.x1, y1: b.y1 };
+    }
+    this.deleteView(v.id);
+    this.drawView({ x1: boxA.x0, y1: boxA.y0, x2: boxA.x1, y2: boxA.y1 });
+    this.drawView({ x1: boxB.x0, y1: boxB.y0, x2: boxB.x1, y2: boxB.y1 });
+  }
+  startSplitView(v: S["views"][number], e: React.MouseEvent) {
+    const p = this.svgPt(e);
+    let ex = p.x,
+      ey = p.y;
+    this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: p.x, y2: p.y }, reorderDragViewId: v.id });
+    const mv = (ev: MouseEvent) => {
+      const q = this.svgPt(ev);
+      ex = q.x;
+      ey = q.y;
+      this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+      this.setState({ reorderDrag: null, reorderDragViewId: null });
+      this.splitView(v, { x1: p.x, y1: p.y, x2: ex, y2: ey });
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
   }
   balDown(c: Char, e: React.MouseEvent) {
     // Per-balloon drag/select is select-tool behavior only. Every other tool
@@ -1411,12 +1626,27 @@ export default class Vernier extends React.Component<VernierProps, S> {
     // Reorder mode: every detected view as a persistent, clickable container
     // (unlike the transient lasso rect) — click order becomes numbering
     // order. Selected containers get a numbered badge showing that order.
+    // Border style + color encode BOTH confidence tier and identity, on two
+    // independent visual axes so they never fight the canvas's existing
+    // color vocabulary: label=solid neutral (blue is already the balloon
+    // selection-ring color — a solid blue view box would read as "this
+    // balloon is selected"), cluster=dashed blue (reuses the established
+    // "detected/transient region" grammar from search/table/title), whitespace
+    // =dotted blue (same family, lowest confidence), manual=solid orange
+    // (matches balloon/primary-action orange — "user-authored, trust this").
     if (!opts.static && s.reorderMode) {
-      this.liveViews().forEach((v) => {
+      const tierStyle = (method: string): { stroke: string; dash?: string } => {
+        if (method === "manual") return { stroke: "#F25C05" };
+        if (method === "cluster") return { stroke: "#2456A6", dash: "5 3" };
+        if (method === "whitespace") return { stroke: "#2456A6", dash: "1.5 3" };
+        return { stroke: "var(--ink2)" }; // label — solid, neutral
+      };
+      this.liveViews().forEach((v, vi) => {
         const b = v.bbox;
         const selIdx = s.viewSel.indexOf(v.id);
         const sel = selIdx >= 0;
         const hov = v.id === s.viewHov;
+        const { stroke, dash } = tierStyle(v.detectionMethod);
         const kids: any[] = [
           E("rect", {
             key: "r",
@@ -1425,16 +1655,20 @@ export default class Vernier extends React.Component<VernierProps, S> {
             width: b.x1 - b.x0 + 12,
             height: b.y1 - b.y0 + 12,
             rx: 4,
-            fill: "#2456A6",
+            fill: stroke,
             fillOpacity: sel ? 0.09 : hov ? 0.05 : 0.02,
-            stroke: "#2456A6",
-            strokeWidth: sel ? 2 : 1.3,
-            strokeOpacity: sel ? 1 : hov ? 0.75 : 0.45,
+            stroke,
+            strokeWidth: sel ? 2.4 : 1.4,
+            strokeOpacity: sel ? 1 : hov ? 0.8 : 0.55,
+            strokeDasharray: dash,
           }),
-          E("text", { key: "lbl", x: b.x0 - 4, y: b.y0 - 12, fill: "#5A6672", style: { font: "600 10px 'IBM Plex Mono',monospace" } }, v.label),
+          // Cluster/whitespace/manual views have no caption — a raw `null`
+          // rendered into an SVG <text> node is a real bug, not just an
+          // empty label; synthesize a stable "VIEW N" instead.
+          E("text", { key: "lbl", x: b.x0 - 4, y: b.y0 - 12, fill: v.label ? "#5A6672" : "var(--ink3)", style: { font: "600 10px 'IBM Plex Mono',monospace" } }, v.label || `VIEW ${vi + 1}`),
         ];
         if (sel) {
-          kids.push(E("circle", { key: "bc", cx: b.x0 - 6, cy: b.y0 - 6, r: 11, fill: "#2456A6" }));
+          kids.push(E("circle", { key: "bc", cx: b.x0 - 6, cy: b.y0 - 6, r: 11, fill: stroke }));
           kids.push(E("text", { key: "bt", x: b.x0 - 6, y: b.y0 - 2, textAnchor: "middle", fill: "#FFFFFF", style: { font: "600 12px 'IBM Plex Mono',monospace" } }, String(selIdx + 1)));
         }
         els.push(
@@ -1442,11 +1676,8 @@ export default class Vernier extends React.Component<VernierProps, S> {
             "g",
             {
               key: "vw" + v.id,
-              style: { cursor: "pointer" },
-              onMouseDown: (e: React.MouseEvent) => {
-                e.stopPropagation();
-                this.toggleViewSelect(v.id);
-              },
+              style: { cursor: s.reorderTool === "delete" ? "not-allowed" : "pointer" },
+              onMouseDown: (e: React.MouseEvent) => this.onViewContainerDown(v, e),
               onMouseEnter: () => this.setState({ viewHov: v.id }),
               onMouseLeave: () => this.setState({ viewHov: null }),
             },
@@ -1454,6 +1685,26 @@ export default class Vernier extends React.Component<VernierProps, S> {
           ),
         );
       });
+      // Live preview of an in-progress Draw/Resize/Split drag.
+      if (s.reorderDrag) {
+        const D = s.reorderDrag;
+        const previewColor = s.reorderDragViewId ? "#2456A6" : "#F25C05";
+        els.push(
+          E("rect", {
+            key: "rdrag",
+            x: Math.min(D.x1, D.x2),
+            y: Math.min(D.y1, D.y2),
+            width: Math.abs(D.x2 - D.x1),
+            height: Math.abs(D.y2 - D.y1),
+            rx: 2,
+            fill: previewColor,
+            fillOpacity: 0.08,
+            stroke: previewColor,
+            strokeWidth: 1.4,
+            strokeDasharray: "6 4",
+          }),
+        );
+      }
     }
     return E("g", { key: "ov" }, els);
   }
@@ -1982,6 +2233,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       regionScopeC[sc] = on ? "var(--panel)" : "var(--ink2)";
     });
     const titleInfo = s.regionScope === "title" ? this.titleRegionInfo() : { bbox: null, lines: [] };
+    const viewsLive = this.liveViews();
     const toolBg: any = {},
       toolC: any = {};
     ["select", "pan", "add", "lasso", "renum", "measure"].forEach((t) => {
@@ -2211,11 +2463,37 @@ export default class Vernier extends React.Component<VernierProps, S> {
       reorderMode: s.reorderMode,
       toggleReorderMode: () => this.toggleReorderMode(),
       reorderWarming: s.reorderMode && s.ocrWarming,
-      reorderViews: this.liveViews().map((v) => ({ id: v.id, label: v.label, order: s.viewSel.indexOf(v.id) })),
+      reorderViews: viewsLive.map((v, i) => ({ id: v.id, label: v.label || `VIEW ${i + 1}`, order: s.viewSel.indexOf(v.id) })),
       toggleViewSelect: (id: string) => this.toggleViewSelect(id),
       clearViewSel: () => this.setState({ viewSel: [] }),
       canApplyOrder: s.viewSel.length >= 2,
       applyViewOrder: () => this.applyViewOrder(),
+      reorderTool: s.reorderTool,
+      setReorderTool: {
+        draw: () => this.setReorderTool("draw"),
+        resize: () => this.setReorderTool("resize"),
+        split: () => this.setReorderTool("split"),
+        delete: () => this.setReorderTool("delete"),
+      },
+      // Ambient "VIEWS <N>" status — eager (liveViews works off already-
+      // loading OCR, not gated behind opening Reorder first) so the count is
+      // discoverable on a sheet the user hasn't guessed to click Reorder on.
+      viewCount: viewsLive.length,
+      viewTooltip:
+        viewsLive.length > 1
+          ? `${viewsLive.length} views detected — ${viewsLive
+              .slice(0, 3)
+              .map((v, i) => v.label || `VIEW ${i + 1}`)
+              .join(", ")}${viewsLive.length > 3 ? `, +${viewsLive.length - 3} more` : ""} · click Reorder to arrange`
+          : "",
+      // Callouts not confidently assigned to any current view — only a
+      // meaningful concept once ≥2 views actually exist.
+      orphanCount: viewsLive.length > 1 ? s.chars.filter((c) => !viewsLive.some((v) => v.id === c.viewId)).length : 0,
+      // Surfaced on the export screen too, not just the editor — a
+      // below-full-confidence auto-grouping shouldn't be invisible once it
+      // leaves the canvas.
+      lowConfViewCount: viewsLive.filter((v) => v.confidence < 1).length,
+      hasLowConfViews: viewsLive.some((v) => v.confidence < 1),
       sortBg: s.sortConf ? "var(--ink)" : "var(--panel)",
       sortC: s.sortConf ? "var(--panel)" : "var(--ink2)",
       toggleSort: () => this.setState({ sortConf: !s.sortConf }),

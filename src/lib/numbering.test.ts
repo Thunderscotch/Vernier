@@ -47,3 +47,41 @@ describe("computeNumbering", () => {
     expect(out.map((o) => o.id)).toEqual(["grouped", "ungrouped"]);
   });
 });
+
+describe("computeNumbering — viewLocalN", () => {
+  it("restarts viewLocalN at 1 within each view, independent of the global n", () => {
+    const items = [
+      { id: "a1", sheet: 1, x: 10, y: 10, viewId: "viewA" },
+      { id: "b1", sheet: 1, x: 0, y: 0, viewId: "viewB" },
+      { id: "a2", sheet: 1, x: 5, y: 5, viewId: "viewA" },
+      { id: "b2", sheet: 1, x: 1, y: 1, viewId: "viewB" },
+    ];
+    const out = computeNumbering(items, [
+      { id: "viewB", order: 0 },
+      { id: "viewA", order: 1 },
+    ]);
+    // Reading order: b1, b2, a2, a1 (viewB group first, then viewA group).
+    expect(out.map((o) => o.id)).toEqual(["b1", "b2", "a2", "a1"]);
+    expect(out.map((o) => o.n)).toEqual([1, 2, 3, 4]);
+    expect(out.map((o) => o.viewLocalN)).toEqual([1, 2, 1, 2]); // each view's own 1..k sequence
+  });
+
+  it("gives an ungrouped item (no viewId, or no views at all) a null viewLocalN — only the global n applies", () => {
+    const items = [
+      { id: "ungrouped", sheet: 1, x: 0, y: 0, viewId: null },
+      { id: "grouped", sheet: 1, x: 999, y: 999, viewId: "viewA" },
+    ];
+    const out = computeNumbering(items, [{ id: "viewA", order: 0 }]);
+    expect(out.find((o) => o.id === "grouped")!.viewLocalN).toBe(1);
+    expect(out.find((o) => o.id === "ungrouped")!.viewLocalN).toBeNull();
+
+    const noViews = computeNumbering(items);
+    expect(noViews.every((o) => o.viewLocalN === null)).toBe(true);
+  });
+
+  it("an item referencing an unknown viewId (not in the views list) also gets a null viewLocalN", () => {
+    const items = [{ id: "orphan", sheet: 1, x: 0, y: 0, viewId: "deletedView" }];
+    const out = computeNumbering(items, [{ id: "viewA", order: 0 }]);
+    expect(out[0].viewLocalN).toBeNull();
+  });
+});

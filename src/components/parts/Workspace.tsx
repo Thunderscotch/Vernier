@@ -128,8 +128,10 @@ export function renderWorkspace(v: any) {
       )}
 
       <div style={{ ...sx("flex:1;min-height:0;display:flex"), position: "relative" }}>
-        {/* tool rail */}
-        <div style={sx("width:46px;flex:0 0 auto;background:var(--panel);border-right:1px solid var(--alloy);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:3px")}>
+        {/* tool rail — reorder mode owns the canvas exclusively while active
+            (see onSvgDown/resolveCanvasAction), so this rail visually steps
+            back rather than staying interactive alongside the TOOL sub-rail */}
+        <div style={{ ...sx("width:46px;flex:0 0 auto;background:var(--panel);border-right:1px solid var(--alloy);display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:3px"), opacity: v.reorderMode ? 0.35 : 1, pointerEvents: v.reorderMode ? "none" : "auto" }}>
           {toolBtns.map((t) => (
             <button key={t.key} onClick={v.tools[t.key]} title={t.title} style={{ width: "34px", height: "34px", border: "none", borderRadius: "6px", cursor: "pointer", display: "grid", placeItems: "center", background: v.toolBg[t.key], color: v.toolC[t.key] }}>
               <Svg width={17} height={17} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth={t.sw} style={sx(t.extra)} html={t.icon} />
@@ -199,6 +201,15 @@ export function renderWorkspace(v: any) {
                 MATERIALS <span style={{ color: "var(--ink)" }}>{v.tableCount}</span>
               </E>
             )}
+            {/* Ambient status, NOT a tab — plain span (no button semantics, no
+                hover/focus, no bottom-border placeholder) so it never trains
+                the user that this strip is clickable end to end. Hover-only
+                tooltip lists the views; Reorder is the only way to act on them. */}
+            {v.viewCount > 1 && (
+              <span title={v.viewTooltip} style={sx("font:600 11px 'IBM Plex Mono',monospace;letter-spacing:1.2px;color:var(--ink3);cursor:default;padding:0 0 8px 0")}>
+                VIEWS <span>{v.viewCount}</span>
+              </span>
+            )}
           </div>
 
           {/* scope selector — what the canvas highlights and this panel lists:
@@ -233,11 +244,49 @@ export function renderWorkspace(v: any) {
             </E>
           </div>
 
+          {v.reorderMode && (
+            <div style={sx("display:flex;align-items:center;gap:6px;padding:8px 12px 0 14px")}>
+              <span style={sx("font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3)")}>TOOL</span>
+              <div style={sx("display:flex;border:1px solid var(--alloy);border-radius:5px;overflow:hidden")}>
+                {(["draw", "resize", "split", "delete"] as const).map((t, i) => (
+                  <button
+                    key={t}
+                    onClick={v.setReorderTool[t]}
+                    aria-pressed={v.reorderTool === t}
+                    title={
+                      t === "draw" ? "Drag on empty canvas to create a new view container" : t === "resize" ? "Drag inside an existing container to redraw its bounds" : t === "split" ? "Drag a line through a container to split it in two" : "Click a container to remove it"
+                    }
+                    style={{
+                      padding: "3.5px 10px",
+                      border: "none",
+                      borderLeft: i ? "1px solid var(--alloy)" : "none",
+                      cursor: "pointer",
+                      font: "600 10px 'IBM Plex Mono',monospace",
+                      letterSpacing: "0.4px",
+                      background: v.reorderTool === t ? "var(--ink)" : "var(--panel)",
+                      color: v.reorderTool === t ? "var(--panel)" : "var(--ink2)",
+                    }}
+                  >
+                    {t.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {v.reorderMode ? (
             <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px")} aria-live="polite">
-              <div style={sx("font:400 11.5px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>Click the containers on the drawing in the order balloons should number. Views you don&apos;t click keep their existing order, after the ones you pick.</div>
+              <div style={sx("font:400 11.5px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>Click containers in the order balloons should number, or use DRAW/RESIZE/SPLIT/DELETE to correct detection first. Views you don&apos;t click keep their existing order, after the ones you pick.</div>
               {v.reorderWarming && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>READING THE SHEET…</div>}
               {!v.reorderWarming && !v.reorderViews.length && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>NO SEPARATE VIEWS DETECTED ON THIS SHEET</div>}
+              {v.orphanCount > 0 &&
+                (v.orphanCount <= 2 ? (
+                  <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{v.orphanCount} callout{v.orphanCount === 1 ? "" : "s"} not assigned to a view</div>
+                ) : (
+                  <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--warn-text);background:var(--warn-wash);padding:6px 9px;border-radius:5px;letter-spacing:0.3px")}>
+                    {v.orphanCount} callouts outside any view — drag a box with DRAW to group them, or leave them out of view-based numbering (that&apos;s a valid choice too).
+                  </div>
+                ))}
               {v.reorderViews.map((rv: any) => (
                 <div
                   key={rv.id}

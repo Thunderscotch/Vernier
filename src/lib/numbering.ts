@@ -13,9 +13,22 @@ export type ViewOrder = { id: string; order: number };
 
 const VIEW_ORDER_NONE = Number.MAX_SAFE_INTEGER;
 
-export function computeNumbering<T extends NumberableItem>(items: T[], views: ViewOrder[] = []): { id: string; n: number }[] {
+// `viewLocalN` is the same idea as `n` but restarts at 1 within each view —
+// a per-diagram sequence alongside the global one. An item with no view (or
+// no views at all) gets `viewLocalN: null`: there is no "local" sequence to
+// belong to, only the global one.
+export function computeNumbering<T extends NumberableItem>(items: T[], views: ViewOrder[] = []): { id: string; n: number; viewLocalN: number | null }[] {
   const orderOf = new Map(views.map((v) => [v.id, v.order]));
   const viewOrder = (it: NumberableItem) => (it.viewId != null ? (orderOf.get(it.viewId) ?? VIEW_ORDER_NONE) : VIEW_ORDER_NONE);
   const ordered = [...items].sort((a, b) => a.sheet - b.sheet || viewOrder(a) - viewOrder(b) || a.y - b.y || a.x - b.x);
-  return ordered.map((it, i) => ({ id: it.id, n: i + 1 }));
+  const localCounters = new Map<string, number>();
+  return ordered.map((it, i) => {
+    let viewLocalN: number | null = null;
+    if (it.viewId != null && orderOf.has(it.viewId)) {
+      const next = (localCounters.get(it.viewId) ?? 0) + 1;
+      localCounters.set(it.viewId, next);
+      viewLocalN = next;
+    }
+    return { id: it.id, n: i + 1, viewLocalN };
+  });
 }

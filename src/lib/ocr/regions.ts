@@ -25,7 +25,10 @@ const MIN_TITLE_HITS = 3;
 const MIN_HEADER_HITS = 2;
 // A title block or table swallowing most of the sheet means the detector
 // coincidentally fired on scattered dimension text, not a real cluster.
-const MAX_REGION_AREA_FRACTION = 0.35;
+// Exported: views.ts's geometry-cluster tier reuses this exact guard for its
+// own degenerate-mega-cluster rejection (a DBSCAN cluster spanning nearly
+// the whole sheet is indistinguishable from "no real split," same reasoning).
+export const MAX_REGION_AREA_FRACTION = 0.35;
 
 export function bboxOf(pts: { cx: number; cy: number }[]): Bbox {
   return {
@@ -35,18 +38,19 @@ export function bboxOf(pts: { cx: number; cy: number }[]): Bbox {
     y1: Math.max(...pts.map((p) => p.cy)),
   };
 }
-function area(b: Bbox): number {
+export function area(b: Bbox): number {
   return Math.max(0, b.x1 - b.x0) * Math.max(0, b.y1 - b.y0);
 }
 export function inBbox(x: number, y: number, b: Bbox): boolean {
   return x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
 }
 
-// Group points into clusters of mutually-close neighbors (union-find over a
-// distance threshold), then return the largest cluster's bbox. A bbox of
-// EVERY match (not just the tightest cluster) would balloon to swallow real
-// dimension text sitting between two coincidental keyword hits.
-function densestCluster<T extends { cx: number; cy: number }>(pts: T[], maxGap: number): T[] {
+// Group points into clusters of mutually-close neighbors — union-find over a
+// distance threshold, the same algorithm family as DBSCAN (single-linkage,
+// no minPts gate). Shared by densestCluster (title detection: single largest
+// cluster) and allClusters (view detection: every cluster above a minimum
+// size — see views.ts).
+function groupByDistance<T extends { cx: number; cy: number }>(pts: T[], maxGap: number): T[][] {
   if (!pts.length) return [];
   const parent = pts.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
@@ -66,7 +70,25 @@ function densestCluster<T extends { cx: number; cy: number }>(pts: T[], maxGap: 
     if (!groups.has(r)) groups.set(r, []);
     groups.get(r)!.push(p);
   });
-  return [...groups.values()].sort((a, b) => b.length - a.length)[0];
+  return [...groups.values()];
+}
+
+// A bbox of EVERY match (not just the tightest cluster) would balloon to
+// swallow real dimension text sitting between two coincidental keyword hits —
+// so title detection only ever wants the single densest cluster.
+function densestCluster<T extends { cx: number; cy: number }>(pts: T[], maxGap: number): T[] {
+  const groups = groupByDistance(pts, maxGap);
+  return groups.sort((a, b) => b.length - a.length)[0] || [];
+}
+
+/**
+ * Every cluster with at least `minPts` members (not just the densest one) —
+ * the DBSCAN-family generalization `densestCluster` deliberately doesn't do,
+ * since view detection needs to find MULTIPLE separate diagrams on one
+ * sheet, not the single biggest blob of text.
+ */
+export function allClusters<T extends { cx: number; cy: number }>(pts: T[], maxGap: number, minPts: number): T[][] {
+  return groupByDistance(pts, maxGap).filter((g) => g.length >= minPts);
 }
 
 /** Content-anchored title-block bbox, or null if no confident cluster exists. */

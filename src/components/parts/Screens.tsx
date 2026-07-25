@@ -259,8 +259,13 @@ export function renderExports(v: any) {
           </div>
 
           <div style={sx(CARD + ";overflow:hidden")}>
-            <div style={sx("display:flex;align-items:center;padding:10px 16px;border-bottom:1px solid var(--hairline)")}>
+            <div style={sx("display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--hairline)")}>
               <span style={sx("font:600 10px 'IBM Plex Mono',monospace;letter-spacing:1.2px;color:var(--ink3)")}>PREVIEW — EXACTLY AS IT WILL RENDER</span>
+              {v.hasLowConfViews && (
+                <span style={sx("font:500 10px 'IBM Plex Mono',monospace;color:var(--warn-text);background:var(--warn-wash);padding:3px 8px;border-radius:5px;letter-spacing:0.3px;white-space:nowrap")} title={`${v.lowConfViewCount} view group${v.lowConfViewCount === 1 ? "" : "s"} on this sheet ${v.lowConfViewCount === 1 ? "was" : "were"} auto-detected, not labeled — check grouping in Reorder before relying on it`}>
+                  ⚠ {v.lowConfViewCount} VIEW GROUP{v.lowConfViewCount === 1 ? "" : "S"} UNVERIFIED
+                </span>
+              )}
             </div>
 
             {v.prevPdf && (

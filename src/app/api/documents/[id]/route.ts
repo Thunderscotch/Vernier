@@ -33,7 +33,16 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     imageH: doc.imageH ?? null,
     chars: doc.chars.map(charToClient),
     tables: doc.tables.map((t) => ({ title: t.title, headers: JSON.parse(t.headers), rows: JSON.parse(t.rows), bbox: JSON.parse(t.bbox) })),
-    views: doc.views.map((v) => ({ id: v.id, label: v.label, order: v.order, bbox: JSON.parse(v.bbox), anchorX: v.anchorX, anchorY: v.anchorY })),
+    views: doc.views.map((v) => ({
+      id: v.id,
+      label: v.label,
+      order: v.order,
+      bbox: { x0: v.bboxX, y0: v.bboxY, x1: v.bboxX + v.bboxW, y1: v.bboxY + v.bboxH },
+      anchorX: v.anchorX,
+      anchorY: v.anchorY,
+      detectionMethod: v.detectionMethod,
+      confidence: v.confidence,
+    })),
   });
 }
 

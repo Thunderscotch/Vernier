@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { detectViews, assignViewId } from "./views";
+import { detectViews, assignViewId, computeDetectionKey } from "./views";
 import type { OcrLine } from "./ocr";
+import type { LineSegment } from "./geometry";
 
 const line = (text: string, cx: number, cy: number, h = 12): OcrLine => ({ text, cx, cy, w: text.length * 6, h, conf: 1 });
 const PAGE_W = 2591,
@@ -48,6 +49,88 @@ describe("detectViews", () => {
     const lines = [line("DETAIL B", 2200, 1500), line("SECTION A-A", 400, 200), line("Ø20", 420, 260), line("M8", 2180, 1560)];
     const views = detectViews(lines, PAGE_W, PAGE_H);
     expect(views.map((v) => v.label)).toEqual(["SECTION A-A", "DETAIL B"]);
+  });
+});
+
+describe("detectViews — cascade tiers", () => {
+  it("falls to the cluster tier when there are no labels at all (the motivating unlabeled-sheet case)", () => {
+    const A = [line("Ø20", 200, 200), line("M8", 210, 200), line("R5", 200, 210)];
+    const B = [line("Ø30", 2400, 200), line("M6", 2410, 200), line("R3", 2400, 210)];
+    const views = detectViews([...A, ...B], PAGE_W, PAGE_H);
+    expect(views.length).toBe(2);
+    expect(views.every((v) => v.detectionMethod === "cluster")).toBe(true);
+    expect(views.every((v) => v.label === null)).toBe(true);
+    expect(views.every((v) => v.confidence === 0.7)).toBe(true);
+  });
+
+  it("merges two clusters bridged by a real drawing-line segment into one view", () => {
+    const A = [line("Ø20", 200, 200), line("M8", 210, 200), line("R5", 200, 210)];
+    const B = [line("Ø30", 2400, 200), line("M6", 2410, 200), line("R3", 2400, 210)];
+    const C = [line("Ø40", 1300, 1600), line("M10", 1310, 1600), line("R8", 1300, 1610)];
+    const all = [...A, ...B, ...C];
+
+    // No geometry: A, B, and C are 3 separate clusters, too far apart to
+    // DBSCAN-merge on centroid distance alone.
+    expect(detectViews(all, PAGE_W, PAGE_H).length).toBe(3);
+
+    // A leader line whose endpoints land near A's and B's bboxes is evidence
+    // they're one diagram — A+B collapse into a single merged view, C stays separate.
+    const bridge: LineSegment[] = [{ x1: 215, y1: 205, x2: 2395, y2: 205 }];
+    const merged = detectViews(all, PAGE_W, PAGE_H, bridge);
+    expect(merged.length).toBe(2);
+  });
+
+  it("never lets a lower tier override a confident label result", () => {
+    const lines = [
+      line("SECTION A-A", 400, 200),
+      line("Ø20", 420, 260),
+      line("R5", 380, 900),
+      line("DETAIL B", 2200, 1500),
+      line("M8", 2180, 1560),
+    ];
+    const views = detectViews(lines, PAGE_W, PAGE_H);
+    expect(views.length).toBe(2);
+    expect(views.every((v) => v.detectionMethod === "label")).toBe(true);
+  });
+
+  it("falls all the way to the whitespace tier when neither labels nor a confident cluster exist", () => {
+    // Points spaced wider than the cluster tier's eps, so DBSCAN treats every
+    // point as noise (no cluster reaches minPts) — but two dense spatial
+    // groups still exist for whitespace-band valley-finding to find.
+    const top = [line("Ø20", 100, 100), line("Ø22", 300, 100), line("Ø24", 500, 100)];
+    const bottom = [line("M8", 1800, 1500), line("M10", 2000, 1500), line("M12", 2200, 1500)];
+    const views = detectViews([...top, ...bottom], PAGE_W, PAGE_H);
+    expect(views.length).toBe(2);
+    expect(views.every((v) => v.detectionMethod === "whitespace")).toBe(true);
+    expect(views.every((v) => v.confidence === 0.4)).toBe(true);
+  });
+});
+
+describe("computeDetectionKey", () => {
+  it("uses the normalized label text for the label method (unchanged re-detection semantics)", () => {
+    expect(computeDetectionKey("label", 1, 0, 0, "section a-a")).toBe("SECTION A-A");
+    expect(computeDetectionKey("label", 1, 999, 999, "  Detail   B ")).toBe("DETAIL B");
+  });
+
+  it("falls back to a bucketed centroid key when method is label but label is null", () => {
+    expect(computeDetectionKey("label", 1, 100, 100, null)).toBe("label:1:3:3");
+  });
+
+  it("buckets cluster/whitespace centroids to the same key within a 40px bucket (survives OCR jitter across re-detection runs)", () => {
+    const a = computeDetectionKey("cluster", 1, 400, 800, null);
+    const b = computeDetectionKey("cluster", 1, 412, 795, null); // a few px of drift, same bucket
+    expect(a).toBe(b);
+  });
+
+  it("gives genuinely different clusters different keys", () => {
+    const a = computeDetectionKey("cluster", 1, 400, 800, null);
+    const b = computeDetectionKey("cluster", 1, 2000, 800, null);
+    expect(a).not.toBe(b);
+  });
+
+  it("keys are distinct across sheets and detection methods for the same centroid", () => {
+    expect(computeDetectionKey("cluster", 1, 400, 800, null)).not.toBe(computeDetectionKey("cluster", 2, 400, 800, null));
+    expect(computeDetectionKey("cluster", 1, 400, 800, null)).not.toBe(computeDetectionKey("whitespace", 1, 400, 800, null));
   });
 });
 

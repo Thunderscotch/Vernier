@@ -28,6 +28,11 @@ Deferred from the search-ballooning change (see the /autoplan review).
   PATCHes deleted ids and 500s on `P2025`. Search was deliberately built additive-only so
   it does not sit on top of this. Fix: soft-delete/tombstone + a restore endpoint, or make
   `doUndo` replay destructive ops to the server.
+  **Surface widened (2026-07-25):** `pushUndo`/`doUndo` now also snapshot/restore
+  `views` client-side, so undoing a Split/Draw/Delete/Resize repaints the canvas
+  correctly — but exactly like `chars`, none of it round-trips to the server. Undoing
+  after a Split leaves the split's DB rows (and any POST/PATCH/DELETE `/api/views` calls
+  it made) untouched; a reload still shows the server's version, not the undone one.
 - [ ] **Package `eng.traineddata` into the image.** It is (correctly) gitignored, so a
   container built from a clean checkout has no language model and the first OCR downloads
   ~5MB from the jsDelivr CDN inside a user request — needing egress, on every cold start
@@ -37,6 +42,11 @@ Deferred from the search-ballooning change (see the /autoplan review).
   transaction, so concurrent requests no longer interleave, but nothing at the DB level
   stops duplicate balloon numbers. Add the constraint once the seed and renumber paths are
   confirmed to tolerate it (renumber updates in a loop and could transiently collide).
+  **Surface widened (2026-07-25):** the same gap now also covers `DrawingView.order` and
+  `Characteristic.viewLocalN` — Draw/Resize/Split/Delete are each separate client-driven
+  API calls (not wrapped in one `prisma.$transaction` per mutation, contrary to what the
+  Eng review for the geometry-cascade change recommended), so the transient-collision
+  window is wider than before, not narrower. Bump priority accordingly.
 - [ ] **Saved searches.** Queries are per-session. QC engineers re-type the same vendor
   patterns every sheet; named/saved searches per project or vendor template would compound.
 - [ ] **Multi-sheet search.** Both recheck and search hardcode `sheet: 1` (pre-existing);
@@ -197,10 +207,17 @@ text genuinely cannot reach.
 - [ ] Welding symbol shapes (fillet/groove/spot/etc.) — the graphical symbol itself is not
   text; callout text near it (size, length, process) is already grammar-reachable, but
   the symbol identity needs image recognition.
-- [ ] Drawing geometry (leader lines, extension lines, section/detail/auxiliary views,
-  hidden vs visible edges) — needs real vector PATH data. `unpdf`'s `getTextContent()`
-  is text-only; this would need a different extraction call (PDF operator list) or a
-  vision pass over the rendered image.
+- [x] ~~Drawing geometry: line-segment extraction for view-cluster-bridging~~ Done
+  (`2026-07-25`, diagram-view geometry cascade): `vectorPaths.ts` walks the PDF operator
+  list (`getOperatorList()`, replaying the `q`/`cm`/`Q` graphics-state stack by hand —
+  `getTextContent()`'s pre-baked transform doesn't apply here) for digital-CAD PDFs;
+  `raster-edges.ts` (Canny+Hough via `@techstark/opencv-js`, WASM, lazy-imported,
+  never throws) is the scan/raster fallback. Both only extract raw line segments to
+  decide whether two dimension-callout clusters are one diagram — NOT full geometry
+  understanding. **Still not built:** hidden-vs-visible edge classification, and any
+  semantic label of which segment IS a section/detail/auxiliary-view boundary vs. just
+  drawing linework — the cascade only ever asks "does a line bridge cluster A and B,"
+  never "what kind of line is this."
 - [ ] CAD Semantic/PMI (feature IDs, parent/child relationships) — only exists in native
   CAD file formats (STEP/PMI-bearing exports), not a rendered PDF. Different input
   pipeline entirely, not an extension of this one.
@@ -229,3 +246,27 @@ Deferred from the diagram-view reorder feature (`2026-07-21`):
   document (Reorder button triggers `loadOcrLines()` silently) beyond the existing
   "READING THE SHEET…" line in the panel — fine today, but revisit if detection ever
   needs to run synchronously against a large OCR set.
+
+Deferred from the OCR region categorization / geometry-aware diagram-view cascade
+(`2026-07-25`, see the /autoplan review — full plan at
+`zazzy-wiggling-puffin.md`):
+
+- [ ] **`detectNoteBlocks()` (v2).** The originating proposal already self-deferred this —
+  a 5th region layer (free-floating general notes, distinct from title/table/view) with
+  no detection strategy designed yet. Not started.
+- [ ] **The formal 8-week/5-phase rollout process, weekly telemetry dashboard, and
+  20-drawing regression harness** from the original proposal were explicitly rejected as
+  mismatched to how this codebase actually ships (same-day, validated against the real
+  docs on hand, gaps logged here) — not built, not planned. If detection accuracy ever
+  needs to be tracked quantitatively across many real customer drawings, that's the time
+  to revisit a lightweight version of this, not the full proposal as written.
+- [ ] **Geometry-cluster/whitespace-band detection is unvalidated against a real
+  unlabeled multi-diagram sheet** (the motivating STR1-style case) — built and unit
+  tested against synthetic fixtures only; no real sample of that shape was in the corpus
+  at implementation time. Re-verify against a real one when available, same pattern as
+  every other detector in `regions.ts`/`views.ts` being corpus-tuned over time.
+- [ ] **`GET /api/documents/{id}/regions` was cut** (DX review + user confirmed) in favor
+  of the client already computing `detectRegions`/`detectViews` from loaded OCR lines. If
+  a future need arises for the server to know region layout before OCR is client-loaded,
+  fix that by triggering `loadOcrLines()` earlier — don't reintroduce a second
+  server-computation path with its own shape to keep in sync with the client one.

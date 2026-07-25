@@ -61,6 +61,7 @@ export async function PATCH(req: NextRequest) {
         if (typeof it.balY === "number") data.balY = it.balY;
         if (typeof it.st === "string") data.st = it.st;
         if (typeof it.viewId === "string" || it.viewId === null) data.viewId = it.viewId;
+        if (typeof it.viewLocalN === "number" || it.viewLocalN === null) data.viewLocalN = it.viewLocalN;
         return prisma.characteristic.update({ where: { id: it.id }, data });
       }),
   );

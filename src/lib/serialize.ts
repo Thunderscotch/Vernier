@@ -13,6 +13,7 @@ export function charToClient(c: any) {
     n: c.n,
     sheet: c.sheet,
     viewId: c.viewId,
+    viewLocalN: c.viewLocalN,
     type: c.type,
     pre: c.pre,
     nom: c.nom,
