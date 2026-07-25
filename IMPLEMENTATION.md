@@ -4,6 +4,58 @@ Living architecture doc: how the current codebase actually works, not a tutorial
 [README.md](README.md) for setup/stack, [RUNBOOK.md](RUNBOOK.md) for ops, [TODOS.md](TODOS.md)
 for known gaps, [PLAN.md](PLAN.md) for the per-change log this file summarizes into architecture.
 
+## Recognition flow — how a drawing becomes numbered balloons
+
+End-to-end walkthrough, upload to reviewable balloons. Each stage below is documented in
+its own detail section further down; this is the connective flow between them.
+
+```mermaid
+flowchart TD
+    A["Upload (PDF / image)"] --> B["Analyze: page count,\nvector-vs-scan, thumbnails"]
+    B --> C{"User confirms\nread method"}
+    C --> D["LOCATE: rasterize to PNG"]
+    D --> E{READ}
+    E -->|"digital CAD PDF\n(has text layer)"| F["vectorLines():\ncluster PDF text items,\nrotation-aware"]
+    E -->|"scan / image\n(no text layer)"| G["ocrLines():\nTesseract OCR"]
+    F --> H[("OcrCache\n(read once, reused)")]
+    G --> H
+    H --> I["detectRegions():\ntitle + table bboxes"]
+    H --> J["detectViews():\ndiagram-view bboxes"]
+    I --> K["excludeRegions():\ndrop title/table text"]
+    K --> L["PARSE: parseDrawingCallout()\nregex grammar"]
+    L --> M["placeParsed():\ndimension box + balloon position"]
+    J --> N["assignViewId():\nnearest view per callout"]
+    M --> N
+    N --> O["computeNumbering():\nsheet -> view order -> y -> x"]
+    O --> P[("Characteristic rows\n(n, viewId, box, balloon)")]
+    P --> Q["Canvas: numbered balloons\n+ leader lines over the raster"]
+    Q --> R{Review loop}
+    R --> S["Verify / edit / delete"]
+    R --> T["Find + balloon missed callouts\n(search)"]
+    R --> U["Recheck: missed (additive)\nor full (redetect + renumber)"]
+    R --> V["Reorder by diagram view"]
+    R --> W["Export: PDF / Excel / FAI"]
+```
+
+1. **Upload & analyze** (`POST /api/uploads`) — classifies the file (digital CAD PDF with
+   a real text layer vs. a scan/image) and shows page thumbnails, but does not extract yet.
+2. **Method confirm & extract** (`POST /api/documents/[id]/extract`) — the user accepts or
+   overrides the recommended read method, then `runPipeline()` runs LOCATE → READ.
+3. **READ** produces `OcrLine[]` (`{text, cx, cy, w, h, conf}`, image-pixel space) either
+   exactly (vector path) or probabilistically (OCR path) — see **Extraction pipeline** below.
+4. **Region detection** runs once over those lines: title/table bboxes (exclusion — this
+   text can never become a balloon) and diagram-view bboxes (grouping — see **Region
+   detection** below).
+5. **PARSE** runs the dimension grammar only over lines that survived region exclusion.
+6. **BALLOON** computes each recognized callout's dimension box + default balloon offset,
+   assigns it to the nearest diagram view (if any), and numbers everything via the single
+   shared `computeNumbering()` — see **Numbering** below.
+7. The client canvas renders the raster image with balloons + leader lines on top
+   (`buildOverlay()` in `Vernier.tsx`), and the **review loop** takes over: verify/edit/
+   delete individual balloons, **Find** to search-and-balloon a specific missed callout,
+   **Recheck** to re-run detection (additive `missed`, or full redetect + renumber
+   `full`), **Reorder** to regroup/renumber by diagram view, then **Export**.
+
 ## Routing
 
 Every screen has a real URL under `/app`:
@@ -146,6 +198,76 @@ atomic `updateMany({where:{status:{in:["queue","fail"]}}})` claim so two concurr
 extract calls can't double-run the pipeline, and a failed extraction can be retried (not
 just a fresh queue). `DELETE /api/documents/[id]` cancels an abandoned `queue`/`fail`
 document — narrowly scoped, never touches a document with real characteristics.
+
+## Features
+
+Everything user-facing, grouped by screen/area. See **Recognition flow** above for how
+the core ballooning pipeline connects; this is the full inventory.
+
+**Dashboard** (`Screens.tsx` `renderDashboard`) — first-run onboarding banner + "run the
+sample" shortcut; review-queue widget (low-confidence count); in-progress widget (live
+LOCATE/READ/PARSE/BALLOON stage per running job); extraction-accuracy widget
+(verified/total, avg confidence, correction count); recently-verified list with an inline
+quick-export.
+
+**Documents** (`renderDocuments`) — search (drawing no/title/vendor), status/project/
+vendor/reviewer filter dropdowns, sortable table, row click opens the workspace.
+
+**Workspace** (`Workspace.tsx` + `Vernier.tsx`) — the ballooning canvas:
+- Tool rail: Select (Esc), Pan, Add balloon (B, drag a box over a dimension), Lasso select
+  (rectangle multi-select), Renumber — reading order (R), Measure; Undo (⌘Z).
+- Canvas view modes: BALLOONS (numbered circle/hexagon + leader line) / BOXES (outline
+  only) / RAW OCR (raw text + confidence overlaid); zoom in/out/fit, ctrl+scroll zoom,
+  multi-sheet nav (sample doc).
+- Find bar: wildcard-capable query, ALL TEXT vs. dimension-only scope, MATCHES ONLY view
+  filter, bulk "Balloon N" add for new matches.
+- Recheck: missed (additive — only unballooned matches) and full (redetect from scratch,
+  keeps verified + manual balloons, full renumber) — both share the region-exclusion +
+  numbering machinery from the initial pipeline.
+- Right panel: CHARACTERISTICS / MATERIALS tabs (MATERIALS only if a table region was
+  detected — clickable BOM cells jump to that part's callout on the drawing); SCOPE
+  selector (balloon / table / title region highlight); REORDER mode (diagram-view
+  containers → click order → renumber); filter chips (all/needs-review/edited/verified),
+  confidence sort, compact rows; inline value + tolerance editing; verify-all + export CTA
+  once 100% verified.
+
+**Review Queue** (`renderReview`) — every low-confidence characteristic across all
+documents, sorted lowest-confidence-first, with a cropped sheet thumbnail, inline edit,
+verify (V) / fix (↵), and a session "cleared" counter. Edits are captured as `Correction`
+rows (original OCR vs. human fix) — training-data exhaust for a future fine-tune, not
+just a UI convenience.
+
+**Exports** (`renderExports`, `src/lib/export/pdf.ts` + `xlsx.ts`) — four report formats:
+Drawing PDF (`buildBalloonedDrawingPdf`, with or without the balloon layer burned in),
+Excel characteristics table (`buildCharsXlsx`), AS9102-style FAI Form 3
+(`buildFaiXlsx`), and a template-mapped custom inspection sheet (UI stub, no builder
+yet — see TODOS.md). Live preview pane matches the selected template exactly; export
+history table with download links.
+
+**Projects** (`renderProjects`) — linked RFQ cards (drawing/verified counts, vendor);
+ballooned sheets auto-attach to their RFQ on export.
+
+**Settings** (`renderSettings`) — light/dark appearance (drawing sheets always stay
+paper-white); numbering scheme (raster scan / per-view / manual); balloon shape+size with
+live preview; general-tolerance defaults table; team roster; masked API key + regenerate.
+
+**Command palette** (`palItems()`, ⌘K-style fuzzy list) — navigate to any screen, resume
+the current drawing, upload, find-and-balloon, verify all, add balloon at cursor,
+renumber, jump to next needs-review item, toggle compact rows / canvas view mode /
+theme, sign out.
+
+**Auth & roles** (`src/proxy.ts`, `src/lib/auth.ts`) — JWT session cookie (bcrypt +
+`jose`), rate-limited login. Three roles: `QC ENGINEER` (default, full customer app, no
+admin), `REVIEWER` and `ADMIN` (both pass `isOps()` — get `/admin`). Unauthenticated page
+hits redirect to `/login?next=<path>`; unauthenticated API hits get 401; non-ops hitting
+`/admin` get 403 (API) / redirected to `/app` (page).
+
+**Admin ops portal** (`/admin`, `AdminPortal.tsx`, ops roles only) — a separate dark
+"operator" UI: JOBS (live extraction queue, polls every 2.5s), MODELS (Locate/Read/Parse
+model registry with promote/rollback; a RESEARCH-licensed model is server-side blocked
+from ever reaching `prod` — the license-swap gate), QUALITY (extraction recall,
+correction rate, per-document accountability, weekly activation funnel), AUDIT
+(append-only actor/action/target log). See RUNBOOK.md for how ops actually uses this.
 
 ## Key file map
 
