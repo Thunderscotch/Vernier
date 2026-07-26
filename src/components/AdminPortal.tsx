@@ -24,7 +24,7 @@ const MONO = "'IBM Plex Mono', ui-monospace, monospace";
 const SANS = "'Instrument Sans', system-ui, sans-serif";
 const ARCH = "'Archivo', sans-serif";
 
-const TABS = ["JOBS", "MODELS", "QUALITY", "AUDIT"] as const;
+const TABS = ["JOBS", "MODELS", "QUALITY", "API", "AUDIT"] as const;
 type Tab = (typeof TABS)[number];
 
 const statusColor: Record<string, string> = { running: C.blue, done: C.green, failed: C.red, prod: C.green, staged: C.amber, eval: C.ink3, ok: C.green, review: C.amber, proc: C.blue, fail: C.red, queue: C.ink3 };
@@ -35,27 +35,53 @@ export default function AdminPortal() {
   const [models, setModels] = React.useState<any[]>([]);
   const [metrics, setMetrics] = React.useState<any>(null);
   const [audit, setAudit] = React.useState<any[]>([]);
+  const [orgs, setOrgs] = React.useState<any[]>([]);
+  const [packs, setPacks] = React.useState<any[]>([]);
+  const [selectedOrgId, setSelectedOrgId] = React.useState<string | null>(null);
+  const [orgKeys, setOrgKeys] = React.useState<any[]>([]);
+  const [orgCredits, setOrgCredits] = React.useState<{ balances: any[]; transactions: any[] } | null>(null);
+  const [newRawKey, setNewRawKey] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<{ type: string; msg: string } | null>(null);
   const [tick, setTick] = React.useState(0);
+
+  const orgNameRef = React.useRef<HTMLInputElement>(null);
+  const orgSlugRef = React.useRef<HTMLInputElement>(null);
+  const keyNameRef = React.useRef<HTMLInputElement>(null);
+  const grantAmountRef = React.useRef<HTMLInputElement>(null);
+  const packNameRef = React.useRef<HTMLInputElement>(null);
+  const packCreditsRef = React.useRef<HTMLInputElement>(null);
+  const packPriceRef = React.useRef<HTMLInputElement>(null);
 
   const j = (u: string) => fetch(u).then((r) => r.json());
   const loadJobs = React.useCallback(() => j("/api/admin/jobs").then(setJobs).catch(() => {}), []);
   const loadModels = React.useCallback(() => j("/api/admin/models").then(setModels).catch(() => {}), []);
   const loadMetrics = React.useCallback(() => j("/api/admin/metrics").then(setMetrics).catch(() => {}), []);
   const loadAudit = React.useCallback(() => j("/api/admin/audit").then(setAudit).catch(() => {}), []);
+  const loadOrgs = React.useCallback(() => j("/api/admin/orgs").then(setOrgs).catch(() => {}), []);
+  const loadPacks = React.useCallback(() => j("/api/admin/credit-packs").then(setPacks).catch(() => {}), []);
+  const loadOrgDetail = React.useCallback((id: string) => {
+    j(`/api/admin/orgs/${id}/keys`).then(setOrgKeys).catch(() => {});
+    j(`/api/admin/orgs/${id}/credits`).then(setOrgCredits).catch(() => {});
+  }, []);
 
   React.useEffect(() => {
     loadJobs();
     loadModels();
     loadMetrics();
     loadAudit();
+    loadOrgs();
+    loadPacks();
     const t = setInterval(() => {
       loadJobs();
       loadMetrics();
       setTick((n) => n + 1);
     }, 2500);
     return () => clearInterval(t);
-  }, [loadJobs, loadModels, loadMetrics, loadAudit]);
+  }, [loadJobs, loadModels, loadMetrics, loadAudit, loadOrgs, loadPacks]);
+
+  React.useEffect(() => {
+    if (selectedOrgId) loadOrgDetail(selectedOrgId);
+  }, [selectedOrgId, loadOrgDetail]);
 
   React.useEffect(() => {
     if (!notice) return;
@@ -76,6 +102,65 @@ export default function AdminPortal() {
     loadAudit();
   }
 
+  async function post(url: string, body: any) {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "request failed");
+    return data;
+  }
+
+  async function createOrg(name: string, slug: string) {
+    try {
+      await post("/api/admin/orgs", { name, slug });
+      setNotice({ type: "ok", msg: "organization created" });
+      loadOrgs();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function issueKey(orgId: string, name: string, env: string, scopes: string[]) {
+    try {
+      const data = await post(`/api/admin/orgs/${orgId}/keys`, { name, env, scopes });
+      setNewRawKey(data.raw);
+      setNotice({ type: "ok", msg: "key issued — copy it now, it won't be shown again" });
+      loadOrgDetail(orgId);
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function revokeKey(orgId: string, keyId: string) {
+    try {
+      await post(`/api/admin/orgs/${orgId}/keys/${keyId}`, { action: "revoke" });
+      setNotice({ type: "ok", msg: "key revoked" });
+      loadOrgDetail(orgId);
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function grantCredit(orgId: string, env: string, amount: number) {
+    try {
+      await post(`/api/admin/orgs/${orgId}/credits`, { env, amount });
+      setNotice({ type: "ok", msg: `granted ${amount} ${env} credits` });
+      loadOrgDetail(orgId);
+      loadOrgs();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function createPack(name: string, credits: number, priceCents: number) {
+    try {
+      await post("/api/admin/credit-packs", { name, credits, priceCents });
+      setNotice({ type: "ok", msg: "credit pack created" });
+      loadPacks();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
   const card: React.CSSProperties = { background: C.panel, border: `1px solid ${C.border}`, borderRadius: 8 };
   const th: React.CSSProperties = { font: `600 9px ${MONO}`, letterSpacing: "0.8px", color: C.ink3, padding: "8px 12px", textAlign: "left" };
   const td: React.CSSProperties = { font: `500 12px ${MONO}`, color: C.ink, padding: "9px 12px", borderTop: `1px solid ${C.hair}` };
@@ -83,6 +168,8 @@ export default function AdminPortal() {
   const pill = (text: string, color: string) => (
     <span style={{ font: `600 9px ${MONO}`, color, background: color + "22", padding: "2px 7px", borderRadius: 4, whiteSpace: "nowrap" }}>{text}</span>
   );
+  const input: React.CSSProperties = { background: C.bg, border: `1px solid ${C.border}`, color: C.ink, font: `500 11px ${MONO}`, padding: "6px 9px", borderRadius: 5, outline: "none" };
+  const btn: React.CSSProperties = { border: `1px solid ${C.border}`, background: "transparent", color: C.blue, cursor: "pointer", font: `600 10px ${MONO}`, padding: "6px 12px", borderRadius: 4 };
   const bar = (pct: number, color: string) => (
     <div style={{ width: 70, height: 4, background: C.border, borderRadius: 3 }}>
       <div style={{ width: `${pct}%`, height: 4, background: color, borderRadius: 3, transition: "width 0.4s ease" }} />
@@ -114,6 +201,7 @@ export default function AdminPortal() {
           >
             {t}
             {t === "JOBS" && jobs.filter((x) => x.status === "running").length > 0 ? ` · ${jobs.filter((x) => x.status === "running").length}` : ""}
+            {t === "API" && orgs.length > 0 ? ` · ${orgs.length}` : ""}
           </button>
         ))}
       </div>
@@ -251,6 +339,129 @@ export default function AdminPortal() {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* PARTNER API — orgs, keys, credits, catalog */}
+        {tab === "API" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {newRawKey && (
+              <div style={{ ...card, padding: "12px 16px", borderLeft: `3px solid ${C.orange}` }}>
+                <div style={{ font: `600 10px ${MONO}`, color: C.ink2, marginBottom: 6 }}>NEW KEY — COPY NOW, IT WILL NEVER BE SHOWN AGAIN</div>
+                <div style={{ font: `600 13px ${MONO}`, color: C.green, wordBreak: "break-all" }}>{newRawKey}</div>
+                <button onClick={() => setNewRawKey(null)} style={{ ...btn, marginTop: 8 }}>DISMISS</button>
+              </div>
+            )}
+
+            <div style={card}>
+              <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>ORGANIZATIONS</div>
+              <div style={{ padding: 12, display: "flex", gap: 8, borderBottom: `1px solid ${C.hair}` }}>
+                <input ref={orgNameRef} placeholder="name" style={input} />
+                <input ref={orgSlugRef} placeholder="slug (acme-fab)" style={input} />
+                <button onClick={() => createOrg(orgNameRef.current?.value || "", orgSlugRef.current?.value || "")} style={btn}>CREATE ORG</button>
+              </div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse" }}>
+                  <thead><tr>{["ORG", "SLUG", "STATUS", "KEYS", "DOCS", "LIVE BAL", "SANDBOX BAL", ""].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {orgs.length === 0 && <tr><td style={{ ...td, color: C.ink3 }} colSpan={8}>No organizations yet.</td></tr>}
+                    {orgs.map((o) => {
+                      const live = o.balances?.find((b: any) => b.env === "live");
+                      const sandbox = o.balances?.find((b: any) => b.env === "sandbox");
+                      return (
+                        <tr key={o.id}>
+                          <td style={{ ...td, fontFamily: SANS, fontWeight: 600 }}>{o.name}</td>
+                          <td style={{ ...td, color: C.ink2 }}>{o.slug}</td>
+                          <td style={td}>{pill(String(o.status).toUpperCase(), o.status === "active" ? C.green : C.red)}</td>
+                          <td style={{ ...td, color: C.ink2 }}>{o._count?.apiKeys ?? 0}</td>
+                          <td style={{ ...td, color: C.ink2 }}>{o._count?.documents ?? 0}</td>
+                          <td style={{ ...td, color: C.ink2 }}>{live?.available ?? 0}</td>
+                          <td style={{ ...td, color: C.ink2 }}>{sandbox?.available ?? 0}</td>
+                          <td style={td}>
+                            <button onClick={() => setSelectedOrgId(o.id === selectedOrgId ? null : o.id)} style={btn}>{o.id === selectedOrgId ? "CLOSE" : "MANAGE"}</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {selectedOrgId && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={card}>
+                  <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>API KEYS</div>
+                  <div style={{ padding: 12, display: "flex", gap: 8, alignItems: "center", borderBottom: `1px solid ${C.hair}` }}>
+                    <input ref={keyNameRef} placeholder="key name (e.g. prod-server-1)" style={input} />
+                    <button onClick={() => issueKey(selectedOrgId, keyNameRef.current?.value || "unnamed", "live", ["extract", "read", "export"])} style={btn}>ISSUE LIVE KEY</button>
+                    <button onClick={() => issueKey(selectedOrgId, keyNameRef.current?.value || "unnamed", "sandbox", ["extract", "read", "export"])} style={btn}>ISSUE SANDBOX KEY</button>
+                  </div>
+                  <div style={{ overflowX: "auto" }}>
+                    <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse" }}>
+                      <thead><tr>{["NAME", "ENV", "KEY", "STATUS", "LAST USED", ""].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
+                      <tbody>
+                        {orgKeys.length === 0 && <tr><td style={{ ...td, color: C.ink3 }} colSpan={6}>No keys issued.</td></tr>}
+                        {orgKeys.map((k) => (
+                          <tr key={k.id}>
+                            <td style={{ ...td, fontFamily: SANS }}>{k.name}</td>
+                            <td style={td}>{pill(k.env.toUpperCase(), k.env === "live" ? C.orange : C.blue)}</td>
+                            <td style={{ ...td, color: C.ink2 }}>{k.prefix}…{k.last4}</td>
+                            <td style={td}>{pill(String(k.status).toUpperCase(), k.status === "active" ? C.green : C.red)}</td>
+                            <td style={{ ...td, color: C.ink3 }}>{k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : "never"}</td>
+                            <td style={td}>{k.status === "active" && <button onClick={() => revokeKey(selectedOrgId, k.id)} style={{ ...btn, color: C.red }}>REVOKE</button>}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div style={card}>
+                  <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>CREDITS</div>
+                  <div style={{ padding: 12, display: "flex", gap: 8, alignItems: "center", borderBottom: `1px solid ${C.hair}` }}>
+                    <input ref={grantAmountRef} type="number" min={1} placeholder="amount" style={{ ...input, width: 100 }} />
+                    <button onClick={() => grantCredit(selectedOrgId, "live", Number(grantAmountRef.current?.value) || 0)} style={btn}>GRANT LIVE</button>
+                    <button onClick={() => grantCredit(selectedOrgId, "sandbox", Number(grantAmountRef.current?.value) || 0)} style={btn}>GRANT SANDBOX</button>
+                  </div>
+                  {orgCredits?.balances.map((b: any) => (
+                    <div key={b.id} style={{ display: "flex", gap: 18, padding: "9px 14px", borderTop: `1px solid ${C.hair}`, font: `500 11px ${MONO}` }}>
+                      <span style={{ width: 70 }}>{pill(b.env.toUpperCase(), b.env === "live" ? C.orange : C.blue)}</span>
+                      <span style={{ color: C.ink2 }}>available <b style={{ color: C.ink }}>{b.available}</b></span>
+                      <span style={{ color: C.ink2 }}>reserved <b style={{ color: C.ink }}>{b.reserved}</b></span>
+                      <span style={{ color: C.ink2 }}>lifetime spent <b style={{ color: C.ink }}>{b.lifetimeSpent}</b></span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={card}>
+              <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>CREDIT PACK CATALOG</div>
+              <div style={{ padding: 12, display: "flex", gap: 8, borderBottom: `1px solid ${C.hair}` }}>
+                <input ref={packNameRef} placeholder="name (Starter)" style={input} />
+                <input ref={packCreditsRef} type="number" min={1} placeholder="credits" style={{ ...input, width: 100 }} />
+                <input ref={packPriceRef} type="number" min={1} placeholder="price (cents)" style={{ ...input, width: 120 }} />
+                <button onClick={() => createPack(packNameRef.current?.value || "", Number(packCreditsRef.current?.value) || 0, Number(packPriceRef.current?.value) || 0)} style={btn}>CREATE PACK (real Stripe product)</button>
+              </div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 560, borderCollapse: "collapse" }}>
+                  <thead><tr>{["NAME", "CREDITS", "PRICE", "ACTIVE", "STRIPE"].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {packs.length === 0 && <tr><td style={{ ...td, color: C.ink3 }} colSpan={5}>No credit packs yet.</td></tr>}
+                    {packs.map((p) => (
+                      <tr key={p.id}>
+                        <td style={{ ...td, fontFamily: SANS, fontWeight: 600 }}>{p.name}</td>
+                        <td style={{ ...td, color: C.ink2 }}>{p.credits}</td>
+                        <td style={{ ...td, color: C.ink2 }}>{(p.priceCents / 100).toFixed(2)} {p.currency.toUpperCase()}</td>
+                        <td style={td}>{pill(p.active ? "ACTIVE" : "OFF", p.active ? C.green : C.ink3)}</td>
+                        <td style={{ ...td, color: C.ink3, fontSize: 10 }}>{p.stripePriceId || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>

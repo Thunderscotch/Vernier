@@ -5,10 +5,15 @@ import path from "path";
 // keeping this same save/read contract.
 const DIR = path.join(process.cwd(), "uploads");
 
-export async function saveUpload(name: string, buf: Buffer): Promise<string> {
-  await fs.mkdir(DIR, { recursive: true });
+// subdir: disk hygiene for external-partner uploads (per-org purge, no
+// collisions) — NOT the isolation mechanism itself, which is
+// Document.organizationId scoping every query. Internal uploads pass nothing
+// and keep writing to the flat root, so no existing file moves.
+export async function saveUpload(name: string, buf: Buffer, subdir?: string): Promise<string> {
+  const dir = subdir ? path.join(DIR, subdir.replace(/[^\w-]/g, "_")) : DIR;
+  await fs.mkdir(dir, { recursive: true });
   const safe = name.replace(/[^\w.\-]/g, "_");
-  const p = path.join(DIR, `${Date.now()}-${safe}`);
+  const p = path.join(dir, `${Date.now()}-${safe}`);
   await fs.writeFile(p, buf);
   return p;
 }

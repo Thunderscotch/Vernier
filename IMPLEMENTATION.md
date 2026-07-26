@@ -93,9 +93,10 @@ Inside `Vernier.tsx`:
   bare nav target. This is intentional (see PLAN.md `2026-07-14`), not an oversight.
 
 Auth: `src/proxy.ts` (Next 16's renamed middleware) gates every non-public path
-(`/`, `/login*`, `/api/auth/*`, static assets are public) and redirects to
-`/login?next=<path>`. It is path-agnostic, so it needed no change when `/app` fanned out
-into sub-routes.
+(`/`, `/login*`, `/api/auth/*`, `/api/v1/external/*`, static assets are public) and
+redirects to `/login?next=<path>`. It is path-agnostic, so it needed no change when
+`/app` fanned out into sub-routes. `/api/v1/external/*` is public at the proxy layer
+specifically because it has its own gate — see "External partner API" below.
 
 ## Extraction pipeline
 
@@ -188,6 +189,10 @@ is why the cap exists (see `search.test.ts`'s regression test).
 - `OcrCache` — one row per document, invalidated by `imagePath` (a re-raster writes a new
   path, so a stale cache is detectable rather than silently served).
 - `Job` — background extraction/search-warm progress, polled by the client.
+- `Organization` / `ApiKey` / `CreditBalance` / `CreditTransaction` / `CreditPack` /
+  `StripeEvent` — the external-partner API + credit ledger. `Document.organizationId`/
+  `sourceApiKeyId` (both nullable, no backfill needed) tag which org's upload a document
+  is; `null` means an internal-team upload. See "External partner API" below.
 
 ## Two-phase upload
 
@@ -198,6 +203,94 @@ atomic `updateMany({where:{status:{in:["queue","fail"]}}})` claim so two concurr
 extract calls can't double-run the pipeline, and a failed extraction can be retried (not
 just a fresh queue). `DELETE /api/documents/[id]` cancels an abandoned `queue`/`fail`
 document — narrowly scoped, never touches a document with real characteristics.
+
+## External partner API + credit ledger
+
+Lets an external organization call the ballooning pipeline from their own codebase,
+metered via prepaid credits (Model A: prepaid only — see TODOS.md for deferred
+postpaid/subscription models). Completely separate from `TeamMember`/session auth: an
+`Organization`/`ApiKey` is a customer, not an internal user, and none of this touches the
+internal `/app`/`/admin` auth path.
+
+- **Auth** (`src/lib/external-auth.ts`) — the one choke point every `/api/v1/external/*`
+  route calls first. `authenticateExternal(req, {scope, rateLimit?})` returns
+  `{ok:true, ctx}` or `{ok:false, res}` (a discriminated union, matching how every route
+  in this codebase already returns `NextResponse.json(...)` inline rather than throwing a
+  typed error). Bearer-only (`Authorization: Bearer vk_live_…`/`vk_sandbox_…`), no CORS
+  headers — these are server-to-server credentials, not browser-usable ones. Key lookup is
+  `sha256(pepper + raw)` into a `@unique` column, **not bcrypt** — every request needs an
+  indexed equality lookup by raw value, which bcrypt's per-row salt makes impossible, and a
+  CSPRNG-generated key has no brute-forceable structure for bcrypt's slowness to protect
+  against. `TeamMember.passwordHash` (a real low-entropy password) stays on `bcryptjs`,
+  untouched. Scopes (`extract`/`read`/`export`) are a JSON string on the key, parsed by the
+  pure `parseScopes()` — fails closed (403) on corrupted JSON rather than treating a parse
+  failure as "no scopes required."
+- **Credit ledger** (`src/lib/credits.ts`) — hold-then-settle, not a plain debit. Needed
+  because `runPipeline()` is fired **detached** at every call site (`.catch(()=>{})`,
+  never awaited), so a naive "check balance, debit on completion" is racy under concurrent
+  submissions. `holdCredits()` reserves `pages × credits_per_page` (the `Setting` key
+  `credits_per_page`, default 1) inside one transaction at submit time. `settleJob(jobId)`
+  converts the hold into a `DEBIT` (extraction produced ≥1 characteristic) or a `RELEASE`
+  (failed, **or succeeded with zero characteristics** — a customer reads "NO CALLOUTS
+  FOUND" as a failure regardless of whether real compute ran, so it's refunded, not
+  charged). Idempotent by design, not just via `@@unique([jobId,kind])`'s unique-constraint
+  catch: `settleJob` checks for an existing settlement row **before** recomputing the
+  balance transition, because it is called from both `runPipeline`'s completion callback
+  *and* every status poll — an ordinary repeat call, not just a tight race. (A first
+  implementation skipped that up-front check and threw "ledger inconsistent" on the second
+  of any two calls for the same job — caught by this feature's own smoke test.) The
+  arithmetic itself is a pure `applyLedger(state, kind, amount)` function, unit-tested with
+  no DB, mirroring `numbering.ts`/`validateBbox.ts`'s pure/tested pattern. `env` (`live`/
+  `sandbox`) keeps two credit pools per org that never mix — sandbox runs the exact same
+  real pipeline, not a fake/sample-only path. `sweepStaleHolds(orgId)` reclaims holds
+  orphaned by a mid-pipeline crash; there is no background scheduler in this app, so this
+  runs opportunistically (top of the admin Credits panel and the external `/credits` GET) —
+  a disclosed limitation, not a hidden gap.
+- **Billing** (`src/lib/stripe.ts`) — a real `stripe` SDK client, no dev-insecure fallback
+  key (unlike the auth/pepper pattern): `requireStripeKey()`/`requireWebhookSecret()` throw
+  if unset, caught at each route boundary as a clean `503 {error:"billing not
+  configured"}`. `POST /api/admin/credit-packs` calls real `stripe.products.create`/
+  `prices.create` so there's no manual Stripe-dashboard step. `POST
+  /api/v1/external/credit-packs/[id]/checkout` creates a real Checkout Session
+  (`client_reference_id`/`metadata` carry `organizationId`/`creditPackId`/`env`).
+  `POST /api/v1/external/stripe/webhook` is the one route under this namespace **not**
+  gated by `authenticateExternal` (Stripe has no API key of ours) — verified purely by
+  `stripe.webhooks.constructEvent(rawBody, sig, secret)`. On `checkout.session.completed`,
+  inserts a `StripeEvent` row keyed by Stripe's own event id in the same transaction as
+  `grantCredits()` — a replayed webhook hits the unique-constraint and is caught as
+  already-processed (200, so Stripe stops retrying), not double-credited.
+- **Tenancy** — every external route's queries are scoped `where: {organizationId:
+  ctx.org.id}`; a cross-org id 404s (not 403 — existence must not leak). `saveUpload`
+  takes an optional `subdir` param (external uploads pass `org_${orgId}`) — disk hygiene
+  only, **not** the isolation mechanism (that's the `organizationId` scoping). Two
+  pre-existing queries had to be fixed before any `Organization` could safely exist:
+  `bootstrap`'s "newest non-live document" (used for the internal dashboard's primary doc)
+  and `exports`'s no-`documentId` fallback both now add `organizationId: null` — otherwise
+  an external org's first upload would become the *internal team's* primary doc / default
+  export target.
+- **Routes** — `POST /api/v1/external/extractions` collapses the internal app's two-phase
+  upload (analyze, then pick a method) into one call, since an API client can't look at
+  thumbnails to choose; defaults via `recommendMethod()` (extracted from `uploads/route.ts`'s
+  inline ternary) with an explicit override. `GET .../extractions/{id}` settles then
+  returns status. `.../documents/{id}/characteristics`, `.../documents/{id}/exports` (POST,
+  via the shared `buildExport()` extracted from `exports/route.ts`), `.../exports/{id}`
+  (download), `.../credits`, `.../credit-packs`, `.../credit-packs/{id}/checkout`,
+  `.../stripe/webhook`. Admin-side: `/api/admin/orgs`, `.../orgs/[id]/keys`,
+  `.../orgs/[id]/keys/[keyId]` (revoke), `.../orgs/[id]/credits`, `.../credit-packs` — all
+  gated by `requireAdminSession()` (`src/lib/auth.ts`), the first real divergence in this
+  codebase between `ADMIN` and `REVIEWER` (`isOps()` covers both for the general
+  `/api/admin/*` proxy gate, but minting a credential that spends real money is bigger than
+  anything REVIEWER does elsewhere) — reads the real session in-route rather than trusting
+  a client-supplied actor field, so the `AuditEvent` trail (`ORG_CREATE`, `APIKEY_ISSUE`,
+  `APIKEY_REVOKE`, `CREDIT_GRANT`, `CREDIT_PACK_CREATE`) can't be spoofed. UI: `AdminPortal.tsx`'s
+  **API** tab (org list + balances, key issue/revoke with a copy-once raw-key banner, manual
+  credit grants, credit-pack catalog editor).
+- **Deferred** (see TODOS.md): Redis-backed rate limiting (the existing in-memory
+  `rate-limit.ts` is reused as-is, keyed by API key instead of IP, exactly per its own
+  pre-existing "swap for Redis in prod" comment), a self-serve developer portal, OpenAPI
+  spec generation, generated SDKs, partner webhook delivery (poll-based `GET
+  /extractions/{id}` is the complete alternative for this pass), postpaid/subscription
+  billing models, auto-recharge.
 
 ## Features
 

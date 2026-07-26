@@ -222,6 +222,26 @@ pass (`2026-07-20`):
   real 0° and a real 5° run) to confirm the epsilon doesn't merge those too. Not built this
   round — needs the fixtures first, not just the algorithm change.
 
+Deferred from the external partner API + credit-based monetization change (`2026-07-26`,
+see IMPLEMENTATION.md's "External partner API + credit ledger" for what shipped):
+
+- [ ] **Redis-backed rate limiting.** `src/lib/rate-limit.ts` is still the pre-existing
+  in-memory/per-process limiter (its own comment already says "swap for Redis in prod");
+  external routes reuse it as-is, keyed by API key instead of IP. Fine for a single
+  `next start` process; revisit once this app runs multi-instance.
+- [ ] **Self-serve developer portal, OpenAPI spec, generated SDKs.** Partners integrate via
+  documented curl/HTTP calls today (see RUNBOOK.md's curl matrix), not a signup flow or a
+  generated client library.
+- [ ] **Partner webhook delivery.** No callback-URL delivery to partner endpoints;
+  poll-based `GET /api/v1/external/extractions/{id}` is the complete alternative for now.
+- [ ] **Postpaid/metered and subscription+overage billing (Models B/C).** Only prepaid
+  credits (Model A) are built; the ledger schema doesn't need a rewrite to add these later,
+  but they aren't wired up.
+- [ ] **Auto-recharge.** "When balance drops below X, automatically charge a saved card" —
+  not built; grants are manual (admin) or via a one-off credit-pack Checkout today.
+- [ ] **Legal**: Terms of Service / Data Processing Agreement / SLA for partners — a
+  business/legal workstream, not an engineering gap.
+
 ---
 
 # Roadmap: comprehensive inspection-characteristic extraction

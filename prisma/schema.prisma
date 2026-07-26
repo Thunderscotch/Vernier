@@ -42,6 +42,14 @@ model Document {
   imageH       Int?
   projectId    String?
   project      Project?         @relation(fields: [projectId], references: [id])
+  // External-partner provenance — both nullable/no default so `db push` never
+  // needs a backfill; an internal team upload just has neither. sourceApiKeyId
+  // is NOT a relation (a key may be revoked/deleted later; this is provenance,
+  // not a live reference) — see the Organization/ApiKey block at the end of
+  // this file for the external API + credit ledger models.
+  organizationId String?
+  organization   Organization?    @relation(fields: [organizationId], references: [id])
+  sourceApiKeyId String?
   chars        Characteristic[]
   jobs         Job[]
   exports      ExportRecord[]
@@ -288,4 +296,120 @@ model ReviewExtra {
   val  String
   conf Float
   st   String
+}
+
+// --- external partner API + credit ledger ---------------------------------
+// Lets an external organization call the ballooning pipeline from their own
+// codebase, metered via prepaid credits. See src/lib/external-auth.ts (auth
+// choke point), src/lib/credits.ts (ledger), src/lib/stripe.ts (billing),
+// and the routes under src/app/api/v1/external/**. Internal-team usage
+// (TeamMember/session auth) is completely separate and untouched by any of
+// this — an Organization/ApiKey is a customer, not an internal user.
+
+model Organization {
+  id           String   @id @default(cuid())
+  name         String
+  slug         String   @unique // admin-facing handle, e.g. "acme-fab"
+  status       String   @default("active") // active | suspended
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  apiKeys      ApiKey[]
+  documents    Document[]
+  balances     CreditBalance[]
+  transactions CreditTransaction[]
+}
+
+// keyHash is the real lookup index (SHA-256 + pepper, not bcrypt — every
+// external request needs an indexed equality lookup by raw value, which
+// bcrypt's per-row salt makes impossible; see src/lib/external-auth.ts).
+// scopes is a JSON string[], same convention as DrawingTable.headers/rows.
+model ApiKey {
+  id             String    @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String // partner's own label, e.g. "prod-server-1"
+  env            String    @default("live") // live | sandbox — separate credit pool, same real pipeline
+  prefix         String // display only: "vk_live_7f3a2b"
+  last4          String // disambiguates keys in a list
+  keyHash        String    @unique
+  scopes         String // JSON string[] — e.g. ["extract","read","export"]
+  status         String    @default("active") // active | revoked
+  expiresAt      DateTime?
+  revokedAt      DateTime?
+  lastUsedAt     DateTime?
+  createdBy      String? // issuing admin's real session name
+  createdAt      DateTime  @default(now())
+
+  @@index([organizationId])
+}
+
+// available/reserved split supports hold-then-settle: a submission reserves
+// credits before the (detached, fire-and-forget) pipeline runs, then settles
+// to a real debit or a release once the job's outcome is known — see
+// src/lib/credits.ts. env keeps live/sandbox pools from ever mixing.
+model CreditBalance {
+  id              String   @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  env             String // live | sandbox
+  available       Int      @default(0)
+  reserved        Int      @default(0)
+  lifetimeGranted Int      @default(0)
+  lifetimeSpent   Int      @default(0)
+  updatedAt       DateTime @updatedAt
+
+  @@unique([organizationId, env])
+}
+
+// Append-only ledger — every balance change is a row, never an in-place
+// mutation only (audit trail for disputes, and CreditBalance is always
+// re-derivable from this log). @@unique([jobId, kind]) is the idempotency
+// key that makes settleJob() safe to call from more than one place (the
+// pipeline's completion callback AND the status-poll route) — relies on the
+// same SQLite NULL-uniqueness quirk documented on DrawingView above (GRANT
+// rows with jobId:null never collide with each other).
+model CreditTransaction {
+  id             String   @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  env            String
+  kind           String // GRANT | HOLD | DEBIT | RELEASE | ADJUST
+  amount         Int // always positive; `kind` carries direction
+  balanceAfter   Int
+  reservedAfter  Int
+  jobId          String?
+  documentId     String?
+  apiKeyId       String?
+  reason         String?
+  actor          String? // admin name for GRANT/ADJUST, "system" otherwise
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+  @@unique([jobId, kind])
+}
+
+// The purchasable catalog (Starter/Growth/Scale, real prices set by admin —
+// pricing itself is a business decision, not hardcoded here). stripeProductId/
+// stripePriceId are set automatically when an admin creates a pack (see
+// src/app/api/admin/credit-packs/route.ts) — no manual Stripe-dashboard step.
+model CreditPack {
+  id              String   @id @default(cuid())
+  name            String
+  credits         Int
+  priceCents      Int
+  currency        String   @default("usd")
+  active          Boolean  @default(true)
+  stripeProductId String?
+  stripePriceId   String?
+  createdAt       DateTime @default(now())
+}
+
+// Idempotency for the Stripe webhook — Stripe's own event id as the primary
+// key means a retried delivery hits a unique-constraint violation instead of
+// double-crediting an org. Nothing else reads this table; it exists purely
+// as a dedupe guard.
+model StripeEvent {
+  id          String   @id // Stripe's event id, e.g. "evt_..."
+  type        String
+  processedAt DateTime @default(now())
 }

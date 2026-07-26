@@ -14,7 +14,9 @@ export async function GET() {
   // method. Such a shell has no image and no characteristics, so it must not
   // count as a real upload: otherwise one abandoned drop hides the sample
   // drawing and becomes the primary doc, emptying the dashboard on first run.
-  const real = { live: false, status: { not: "queue" } } as const;
+  // organizationId: null — external-partner uploads (see Organization/ApiKey
+  // models) must never surface as the internal team's primary doc/dashboard.
+  const real = { live: false, status: { not: "queue" }, organizationId: null } as const;
   const uploadCount = await prisma.document.count({ where: real });
   const hasUploads = uploadCount > 0;
 
@@ -31,7 +33,7 @@ export async function GET() {
     prisma.document.findMany({
       // Queued shells stay listed even before any real upload exists, or an
       // abandoned drop would be invisible and unresumable.
-      where: hasUploads ? { live: false } : { OR: [{ live: true }, { status: "queue" }] },
+      where: hasUploads ? { live: false, organizationId: null } : { OR: [{ live: true }, { status: "queue" }] },
       include: { _count: { select: { chars: true } } },
       orderBy: { createdAt: "asc" },
     }),

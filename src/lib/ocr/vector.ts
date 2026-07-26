@@ -35,6 +35,11 @@ export function isUnsure(textItems: number): boolean {
   return textItems >= VECTOR_MIN_ITEMS && textItems < UNSURE_MAX_ITEMS;
 }
 
+/** Default extraction method for an analyzed upload. Non-PDFs are always raster scans. */
+export function recommendMethod(pages: PageInfo[], isPdf: boolean): "vector" | "ocr" {
+  return !isPdf ? "ocr" : pages[0].kind === "vector" ? "vector" : "ocr";
+}
+
 export function classifyCount(textItems: number): PageKind {
   return textItems >= VECTOR_MIN_ITEMS ? "vector" : "raster";
 }

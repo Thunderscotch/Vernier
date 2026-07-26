@@ -43,6 +43,7 @@ next-env.d.ts
 
 # vernier local data
 /uploads
+/exports
 /prisma/*.db
 /prisma/*.db-journal
 

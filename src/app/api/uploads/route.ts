@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { saveUpload } from "@/lib/storage";
 import { runPipeline } from "@/lib/ocr/pipeline";
-import { analyzePdf, isUnsure, type PageInfo } from "@/lib/ocr/vector";
+import { analyzePdf, isUnsure, recommendMethod, type PageInfo } from "@/lib/ocr/vector";
 import { pageThumb } from "@/lib/ocr/raster";
 
 export const runtime = "nodejs";
@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const recommended: "vector" | "ocr" = !isPdf ? "ocr" : pages[0].kind === "vector" ? "vector" : "ocr";
+  const recommended = recommendMethod(pages, isPdf);
   return NextResponse.json({
     documentId: doc.id,
     drgNo,

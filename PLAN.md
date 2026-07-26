@@ -7,6 +7,73 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-07-26 — External partner API + credit-based monetization (/autoplan /investigate)
+
+User pasted an external "External API Integration & Credit-Based Monetization Plan"
+proposing a full partner-facing API platform (Organization/API-key, credit ledger, 3
+Stripe billing models, Redis rate limiting, a developer portal, OpenAPI/SDKs, webhooks).
+Its own premises were false against the real codebase (claimed to build on an "existing
+masked API key" feature — that had zero real backend and was removed earlier this
+session; claimed FastAPI/NestJS routes — this is Next.js). Re-verified every claim
+against real code before planning anything. **Hard constraint from the user: no mock
+code, only working code** — this ruled out faking Stripe/Redis/portal infra that doesn't
+exist; the plan built only what can be genuinely real and functional, deferring the rest
+explicitly to TODOS.md rather than stubbing it.
+
+User chose (via plan-mode questions) to build real Stripe billing in this same pass
+(not deferred), refund (not charge) a zero-callout extraction, ADMIN-only (not
+ADMIN+REVIEWER) for org/key/credit actions, and to ship the AdminPortal UI tab rather than
+curl-only.
+
+- New models: `Organization`/`ApiKey`/`CreditBalance`/`CreditTransaction`/`CreditPack`/
+  `StripeEvent`, plus `Document.organizationId`/`sourceApiKeyId` (all nullable, no
+  backfill — same convention as `extractMethod`). API keys hash via `sha256(pepper+raw)`,
+  not bcrypt — every request needs an indexed lookup by raw value, which bcrypt's per-row
+  salt makes impossible, and a CSPRNG key has no brute-forceable structure for bcrypt's
+  slowness to protect against.
+- **Hold-then-settle credit ledger**, not a plain debit — required because `runPipeline()`
+  is fired detached (never awaited) at every call site, so "check balance, debit later" is
+  racy under concurrent submissions. A submission holds `pages × credits_per_page`
+  atomically; `settleJob()` converts the hold to a DEBIT or a RELEASE once the job's
+  outcome is known. **Real bug found by this feature's own end-to-end smoke test**:
+  `settleJob` is called from both the pipeline's completion callback and every status
+  poll — the first version only guarded the tight-race case (a unique-constraint catch),
+  so an ordinary second poll after settlement recomputed the balance transition against an
+  already-zeroed reservation and threw "ledger inconsistent." Fixed by checking for an
+  existing settlement row up front, before recomputing anything.
+- **Real Stripe** (`stripe` npm package): `stripe.checkout.sessions.create` for a partner's
+  credit-pack purchase, `stripe.webhooks.constructEvent` signature verification on the
+  webhook, `stripe.products.create`/`prices.create` when an admin creates a credit pack (no
+  manual Stripe-dashboard step). No dev-insecure fallback key (unlike the auth/pepper
+  pattern) — a broken Stripe client 503s cleanly instead of pretending to work. Cannot be
+  fully end-to-end verified without the user's own real Stripe test-mode keys + the Stripe
+  CLI for local webhook delivery — disclosed in RUNBOOK.md, not hidden.
+- **A real tenancy leak fixed before it could happen**: `bootstrap`'s "newest non-live
+  document" (drives the internal dashboard's primary doc) and `exports`'s no-`documentId`
+  fallback both lacked an owner predicate — once an org existed, their first upload would
+  become the internal team's primary doc / default export target. Both now filter
+  `organizationId: null` (a no-op today, since no orgs existed until this change).
+- 9 routes under `/api/v1/external/**` (extractions, characteristics, exports, credits,
+  credit-packs, checkout, stripe webhook) — `proxy.ts` exempts this prefix entirely, since
+  each request's own `Authorization: Bearer` check is the sole gate. 5 admin routes
+  (orgs/keys/credits/credit-packs), the first real divergence in this app between ADMIN
+  and REVIEWER (isOps covers both for the general `/api/admin/*` gate, but minting a
+  credential that spends real money is bigger) — reads the real session in-route so the
+  audit trail's actor can't be spoofed by a request body, unlike the pre-existing
+  `admin/models/[id]` precedent. New AdminPortal "API" tab.
+- Verified: `tsc`/`vitest` (new `external-auth.test.ts`/`credits.test.ts` covering hash
+  determinism, pepper sensitivity, fail-closed scope parsing, and `applyLedger`'s full
+  GRANT/HOLD/DEBIT/RELEASE/ADJUST state machine)/`eslint`/`next build` all clean. A real
+  synthetic end-to-end smoke test against the dev server (real org+key+sandbox credits via
+  Prisma, then the real HTTP routes with a real PDF): auth rejection (missing/malformed/
+  expired/revoked key), the hold→debit flow (99 real characteristics extracted), the
+  zero-callout/failure→refund flow (a corrupt-header non-PDF), insufficient-credits 402,
+  cross-org 404 isolation on job/characteristics/export routes, and the tenancy-fix
+  predicate confirmed against real data (3 external docs correctly excluded from the
+  internal dashboard's candidate set). Test data cleaned up afterward.
+- Deferred to TODOS.md: Redis rate limiting, developer portal/OpenAPI/SDKs, partner
+  webhook delivery, postpaid/subscription billing models, auto-recharge, legal docs.
+
 ## 2026-07-25 — Real multi-sheet support + the dangerous export bug (/autoplan)
 
 TODOS.md's own "HIGHEST PRIORITY" item. Investigated the real code first (a dedicated

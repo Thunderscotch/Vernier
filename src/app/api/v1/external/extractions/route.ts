@@ -1,0 +1,73 @@
+import { NextRequest, NextResponse } from "next/server";
+import { prisma } from "@/lib/db";
+import { authenticateExternal } from "@/lib/external-auth";
+import { saveUpload } from "@/lib/storage";
+import { runPipeline } from "@/lib/ocr/pipeline";
+import { analyzePdf, recommendMethod, type PageInfo } from "@/lib/ocr/vector";
+import { holdCredits, settleJob } from "@/lib/credits";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+// Collapses the internal app's two-phase upload (POST /api/uploads, then
+// POST /api/documents/[id]/extract once the user picks a method) into one
+// call — an API client can't look at thumbnails to choose, so this analyzes
+// and starts extraction in a single request, defaulting the method via
+// recommendMethod with an explicit override.
+export async function POST(req: NextRequest) {
+  const auth = await authenticateExternal(req, { scope: "extract" });
+  if (!auth.ok) return auth.res;
+  const { org, env, key } = auth.ctx;
+
+  const form = await req.formData().catch(() => null);
+  if (!form) return NextResponse.json({ error: "expected multipart/form-data" }, { status: 400 });
+  const file = form.get("file");
+  if (!(file instanceof File)) return NextResponse.json({ error: "no file" }, { status: 400 });
+  const methodOverride = form.get("method");
+  if (methodOverride !== null && methodOverride !== "vector" && methodOverride !== "ocr") {
+    return NextResponse.json({ error: "method must be 'vector' or 'ocr'" }, { status: 400 });
+  }
+
+  const buf = Buffer.from(await file.arrayBuffer());
+  const filePath = await saveUpload(file.name, buf, `org_${org.id}`);
+
+  const isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name);
+  let pages: PageInfo[] = [];
+  if (isPdf) {
+    try {
+      pages = await analyzePdf(filePath);
+    } catch (e) {
+      return NextResponse.json({ error: "could not read this pdf: " + String(e).slice(0, 100) }, { status: 400 });
+    }
+    if (!pages.length) return NextResponse.json({ error: "this pdf has no pages" }, { status: 400 });
+  }
+  const method = methodOverride ?? recommendMethod(pages, isPdf);
+
+  const base = (file.name.replace(/\.[^.]+$/, "").replace(/[^\w-]/g, "-").toUpperCase().slice(0, 24) || "DRAWING");
+  let drgNo = base;
+  let i = 1;
+  while (await prisma.document.findUnique({ where: { drgNo } })) drgNo = `${base}-${i++}`;
+
+  const doc = await prisma.document.create({
+    data: {
+      drgNo, title: file.name, vendor: org.name, sheets: pages.length || 1,
+      status: "proc", statusText: "PROCESSING", updatedLabel: "now", live: false,
+      fileMime: file.type || null, srcPath: filePath,
+      organizationId: org.id, sourceApiKeyId: key.id,
+    },
+  });
+  const job = await prisma.job.create({ data: { documentId: doc.id, doc: doc.drgNo, vendor: org.name, stage: 0, pct: 0, status: "running" } });
+
+  const hold = await holdCredits({ organizationId: org.id, env, jobId: job.id, documentId: doc.id, apiKeyId: key.id, pages: pages.length || 1 });
+  if (!hold.ok) {
+    await prisma.job.update({ where: { id: job.id }, data: { status: "failed", error: "insufficient credits" } });
+    await prisma.document.update({ where: { id: doc.id }, data: { status: "fail", statusText: "INSUFFICIENT CREDITS" } });
+    return NextResponse.json({ error: hold.error, code: "INSUFFICIENT_CREDITS", available: hold.available, required: hold.required, jobId: job.id, documentId: doc.id }, { status: 402 });
+  }
+
+  runPipeline(job.id, doc.id, { filePath, mime: file.type || "", method: method as "vector" | "ocr" })
+    .then(() => settleJob(job.id))
+    .catch(() => settleJob(job.id));
+
+  return NextResponse.json({ jobId: job.id, documentId: doc.id, drgNo, method, creditsHeld: hold.amount, env }, { status: 202 });
+}

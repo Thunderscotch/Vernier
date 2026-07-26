@@ -3,8 +3,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { histToClient } from "@/lib/serialize";
 import { saveExport } from "@/lib/storage";
-import { buildCharsXlsx, buildFaiXlsx } from "@/lib/export/xlsx";
-import { buildInspectionPdf, buildBalloonedDrawingPdf } from "@/lib/export/pdf";
+import { buildExport } from "@/lib/export/build";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,39 +27,17 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: "invalid export request" }, { status: 400 });
   const body = parsed.data;
   const tpl = body.tpl;
+  // organizationId: null on the fallback — an external-partner upload must
+  // never become the internal team's default export target.
   const doc = body.documentId
     ? await prisma.document.findUnique({ where: { id: body.documentId } })
-    : (await prisma.document.findFirst({ where: { live: false }, orderBy: { createdAt: "desc" } })) ??
+    : (await prisma.document.findFirst({ where: { live: false, organizationId: null }, orderBy: { createdAt: "desc" } })) ??
       (await prisma.document.findFirst({ where: { live: true } }));
   if (!doc) return NextResponse.json({ error: "no document" }, { status: 400 });
   const chars = await prisma.characteristic.findMany({ where: { documentId: doc.id }, orderBy: [{ sheet: "asc" }, { n: "asc" }] });
   const pages = await prisma.documentPage.findMany({ where: { documentId: doc.id }, orderBy: { page: "asc" } });
 
-  let buf: Buffer;
-  let fileName: string;
-  let label: string;
-  if (tpl === "xls") {
-    buf = await buildCharsXlsx(doc, chars);
-    fileName = `${doc.drgNo}_chars.xlsx`;
-    label = "Excel table";
-  } else if (tpl === "fai") {
-    buf = await buildFaiXlsx(doc, chars);
-    fileName = `${doc.drgNo}_FAI3.xlsx`;
-    label = "FAI Form 3";
-  } else if (tpl === "custom") {
-    buf = await buildInspectionPdf(doc, chars, "Custom Inspection Sheet");
-    fileName = `${doc.drgNo}_inspection.pdf`;
-    label = "Custom sheet";
-  } else {
-    // Only an image-backed drawing PDF can honor "without balloons". A doc
-    // with no image always falls back to the inspection table, so derive the
-    // filename/label from the branch actually taken — never from the flag
-    // alone (a stale balloons:false must not mislabel a table export).
-    const drawingNoBalloons = !!doc.imagePath && body.balloons === false;
-    buf = doc.imagePath ? await buildBalloonedDrawingPdf(doc, chars, pages, { balloons: body.balloons }) : await buildInspectionPdf(doc, chars, "Ballooned PDF");
-    fileName = drawingNoBalloons ? `${doc.drgNo}_drawing.pdf` : `${doc.drgNo}_ballooned.pdf`;
-    label = drawingNoBalloons ? "Drawing PDF" : "Ballooned PDF";
-  }
+  const { buf, fileName, label } = await buildExport(doc, chars, pages, { tpl, balloons: body.balloons });
 
   const path = await saveExport(fileName, buf);
   const at = new Date();

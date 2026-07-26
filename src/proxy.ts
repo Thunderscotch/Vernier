@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { verifySession, COOKIE, isOps } from "@/lib/auth";
 
-// Auth + authz gate. Public: /, /login, /api/auth/*, static assets.
+// Auth + authz gate. Public: /, /login, /api/auth/*, /api/v1/external/* (its own
+// Bearer-token check in external-auth.ts is the sole gate), static assets.
 // /app requires any authenticated user; /admin (page + api) requires an ops role.
 // All other /api requires a session (blocks unauthenticated reads/writes).
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  if (pathname === "/" || pathname.startsWith("/login") || pathname.startsWith("/api/auth")) {
+  if (pathname === "/" || pathname.startsWith("/login") || pathname.startsWith("/api/auth") || pathname.startsWith("/api/v1/external")) {
     return NextResponse.next();
   }
 
