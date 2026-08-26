@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const events = await prisma.auditEvent.findMany({ orderBy: { createdAt: "desc" }, take: 60 });
+  const { data: events, error } = await supabaseAdmin.from("AuditEvent").select("*").order("createdAt", { ascending: false }).limit(60);
+  if (error) throw error;
   return NextResponse.json(events);
 }

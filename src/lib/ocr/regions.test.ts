@@ -219,6 +219,114 @@ describe("findTableRegions", () => {
   });
 });
 
+describe("findTableRegions — side-by-side multi-table interference (the STR5 repro)", () => {
+  // Real coordinates from STR5-STRINGER (5600x3737 vector-extracted sheet):
+  // LOCATION LIST (top left) and BILL OF MATERIALS (top right) share a
+  // row-height band 3900px apart in x. LOCATION LIST's header row (cy=114)
+  // used to start the global row band and split the BOM's own header
+  // (cy=123..132) across two bands, so the BOM was never structurally
+  // captured at all (it fell to the exclude-only fallback), and its
+  // "Material" column (724px from the caption's center, outside the 650px
+  // caption window) was lost even from that.
+  const locList = [
+    line("LOCATION LIST", 602, 86, 25),
+    line("MARK NO.", 431, 114, 25),
+    line("GRID LOCATION", 904, 114, 25),
+    line("STR5", 289, 148, 25),
+    line("4-5/C-D", 667, 148, 25),
+    line("+8.150", 1021, 148, 25),
+  ];
+  const bom = [
+    line("BILL OF MATERIALS", 4517, 95, 35),
+    line("ASSEMBLY MK'D : STR5", 4882, 96, 25),
+    line("Part Mark", 4424, 131, 25),
+    line("Qty.per", 4527, 123, 25),
+    line("Profile Size", 4651, 129, 25),
+    line("Length Wt. per Assy", 4858, 128, 25),
+    line("Total Total Wt.", 5034, 123, 25),
+    line("Material", 5241, 132, 25),
+    line("Qty.", 4991, 140, 25),
+    line("Parts", 4526, 142, 25),
+    line("in Kgs", 5062, 143, 25),
+    line("m333", 4398, 171, 25),
+    line("1", 4532, 171, 25),
+    line("ISMC200", 4627, 169, 25),
+    line("3713", 4797, 170, 25),
+    line("83.1", 4911, 173, 25),
+    line("1", 5001, 173, 25),
+    line("83.1", 5085, 175, 25),
+    line("IS2062", 5227, 174, 25),
+    line("Wt. Per Assy:", 4646, 278, 30),
+    line("122.7", 4811, 278, 30),
+    line("kg's", 4870, 277, 30),
+    line("Total. Wt :", 4998, 280, 30),
+    line("122.7", 5151, 278, 30),
+    line("kg's", 5215, 277, 30),
+  ];
+  const all = [...locList, ...bom];
+
+  it("captures BOTH side-by-side tables, uncorrupted by each other's row heights", () => {
+    const { tables } = findTableRegions(all);
+    expect(tables.map((t) => t.title)).toEqual(["LOCATION LIST", "BILL OF MATERIALS"]);
+  });
+
+  it("recovers the BOM's Material column even though it sits outside the caption's own x-window", () => {
+    const { tables } = findTableRegions(all);
+    const bomTable = tables.find((t) => t.title === "BILL OF MATERIALS")!;
+    expect(bomTable.headers).toContain("Material");
+    const dataRow = bomTable.rows.find((r) => r.some((c) => c.includes("m333")))!;
+    expect(dataRow).toBeDefined();
+    expect(dataRow.join(" ")).toContain("IS2062"); // the Material value, previously dropped
+  });
+
+  it("keeps the BOM footer (header-shaped but digit-bearing) as captured table content, not a table boundary", () => {
+    const { tables } = findTableRegions(all);
+    const bomTable = tables.find((t) => t.title === "BILL OF MATERIALS")!;
+    // "Wt. Per Assy: ... 122.7" matches the header shape (2 keywords, even
+    // spacing) but is the table's own footer — dropping it at the boundary
+    // check would leak "122.7" as a real dimension balloon.
+    expect(bomTable.rows.flat().join(" ")).toContain("122.7");
+    expect(bomTable.bbox.y1).toBeGreaterThanOrEqual(277);
+  });
+
+  it("captures LOCATION LIST with its real data-row values retained", () => {
+    const { tables } = findTableRegions(all);
+    const loc = tables.find((t) => t.title === "LOCATION LIST")!;
+    expect(loc.headers.length).toBe(2);
+    const flat = loc.rows.flat().join(" ");
+    expect(flat).toContain("STR5");
+    expect(flat).toContain("+8.150");
+    // "4-5/C-D" sits mid-gap between the two column anchors — horizontally
+    // inside the table, so it must be captured (even if coarsely columned),
+    // never dropped by a per-column radius.
+    expect(flat).toContain("4-5/C-D");
+  });
+
+  it("absorbs a stacked two-line header ('SR.' over 'No.') as a header continuation, not a data row — the STR5 SUMMARY repro", () => {
+    // Real coordinates: the "No." continuation sits exactly 25px below its
+    // header row (h=25) — the old fixed 24px cutoff missed it by 1px and the
+    // captured table gained a bogus ["No.","",""] first data row.
+    const summary = [
+      line("SUMMARY OF STEEL", 5133, 675, 35),
+      line("SR.", 4937, 708, 25),
+      line("DESCRIPTION", 5070, 715, 25),
+      line("TOTAL WT.", 5259, 715, 25),
+      line("No.", 4936, 733, 25),
+      line("1", 4932, 770, 25),
+      line("ISMC200", 5018, 770, 25),
+      line("122.74", 5268, 770, 25),
+      line("TOTAL IN KGS.", 5049, 801, 25),
+      line("122.74", 5268, 801, 25),
+    ];
+    const { tables } = findTableRegions(summary);
+    expect(tables.length).toBe(1);
+    expect(tables[0].headers[0]).toBe("SR. No.");
+    expect(tables[0].rows.length).toBe(2); // the data row + the footer — no ["No.","",""] row
+    expect(tables[0].rows[0]).toEqual(["1", "ISMC200", "122.74"]);
+    expect(tables[0].rows[1].join(" ")).toContain("TOTAL IN KGS.");
+  });
+});
+
 describe("findBorderZoneRegions", () => {
   const PAGE_W = 3400,
     PAGE_H = 2269;
@@ -275,6 +383,95 @@ describe("findBorderZoneRegions", () => {
     // length), not a zone index.
     const longNums = ["100", "200", "300", "400"].map((n, i) => line(n, 500 + i * 200, 10));
     expect(findBorderZoneRegions(longNums, PAGE_W, PAGE_H)).toEqual([]);
+  });
+
+  it("finds a side-margin LETTER strip — the real STR5 repro (A..L down both edges)", () => {
+    // Real coordinates (5600x3737 sheet): "A".."F" column-aligned at x≈221,
+    // strictly ascending down the left margin. The digit-only detector never
+    // excluded these, so each leaked as a TXT balloon and the evenly-spaced
+    // column bridged unrelated diagram clusters in view detection.
+    const letters = [
+      line("A", 221, 198),
+      line("B", 221, 489),
+      line("C", 221, 786),
+      line("D", 220, 1096),
+      line("E", 220, 1402),
+      line("F", 221, 1701),
+    ];
+    const bands = findBorderZoneRegions(letters, 5600, 3737);
+    expect(bands.length).toBe(letters.length);
+    letters.forEach((l) => {
+      expect(bands.some((b) => l.cx >= b.x0 && l.cx <= b.x1 && l.cy >= b.y0 && l.cy <= b.y1)).toBe(true);
+    });
+  });
+
+  it("does not fire on fewer than MIN_ZONE_HITS letters, or on a non-ascending letter column", () => {
+    const few = [line("A", 221, 198), line("B", 221, 489), line("C", 221, 786)];
+    expect(findBorderZoneRegions(few, 5600, 3737)).toEqual([]);
+    const shuffled = [line("B", 221, 198), line("A", 221, 489), line("D", 221, 786), line("C", 221, 1096)];
+    expect(findBorderZoneRegions(shuffled, 5600, 3737)).toEqual([]);
+  });
+
+  it("rejects a mixed letter/digit column — not a real zone strip", () => {
+    const mixed = [line("A", 221, 198), line("2", 221, 489), line("C", 221, 786), line("4", 221, 1096)];
+    expect(findBorderZoneRegions(mixed, 5600, 3737)).toEqual([]);
+  });
+});
+
+describe("findTitleRegion — value absorption (the STR5 coverage repro)", () => {
+  // Real shape from STR5's corporate title block: keyword labels seed the
+  // cluster, but the VALUES row below the bottom labels ("9740", "1:10", the
+  // drawing number) and the revision entry row ABOVE the top labels carry no
+  // keywords — the old center-only bbox left all of them outside, and "9740"
+  // and "1347" became real false LIN balloons on the real document.
+  const labels = [
+    line("REV.", 4327, 2971, 25),
+    line("DATE", 4427, 2971, 25),
+    line("REVISION", 4649, 2971, 25),
+    line("DRAWN", 4944, 2974, 25),
+    line("CHECKED", 5130, 2974, 25),
+    line("APPROVED", 5288, 2971, 25),
+    line("CLIENT:", 4357, 3028, 25),
+    line("PROJECT:", 4355, 3206, 25),
+    line("TITLE:", 4356, 3298, 25),
+    line("SCALE", 4526, 3374, 25),
+    line("DRAWING NO.", 4702, 3373, 25),
+    line("SHEET", 5066, 3373, 25),
+  ];
+  const values = [
+    line("0", 4327, 2937, 25), // revision entry row — ABOVE the labels
+    line("ISSUED FOR FABRICATION", 4658, 2940, 24),
+    line("MSUFINI,TANZANIA LIMITED", 4871, 3029, 30),
+    line("9740", 4367, 3417, 30), // values row — BELOW the bottom labels
+    line("1:10", 4533, 3417, 25),
+    line("9740-00-ESF-000-005", 4747, 3418, 30),
+    line("1347", 5084, 3416, 25),
+  ];
+
+  it("absorbs the label-less value rows above and below the keyword cluster", () => {
+    const b = findTitleRegion([...labels, ...values], 5600, 3737);
+    expect(b).not.toBeNull();
+    [...labels, ...values].forEach((l) => expect(inRange(l, b!)).toBe(true));
+  });
+
+  it("does not absorb a real dimension sitting past the absorption pad", () => {
+    // Real line: a "65" dimension of the adjacent m335 detail, 84px of clear
+    // gap from the title block's left border.
+    const dim = line("65", 4201, 2956, 25);
+    const b = findTitleRegion([...labels, ...values, dim], 5600, 3737);
+    expect(b).not.toBeNull();
+    expect(inRange(dim, b!)).toBe(false);
+  });
+
+  it("never absorbs lines inside a blocked bbox (a detected table hard against the title block)", () => {
+    // Real layout: the BOLT LIST table's edge sits ~27px from the title
+    // block's border — inside the absorption pad, so only the block keeps
+    // the title region honest.
+    const boltCell = line("TOTAL QTY (NOS)", 4230, 3618, 15);
+    const blocked = [{ x0: 3743, y0: 3590, x1: 4290, y1: 3661 }];
+    const b = findTitleRegion([...labels, ...values, boltCell], 5600, 3737, blocked);
+    expect(b).not.toBeNull();
+    expect(inRange(boltCell, b!)).toBe(false);
   });
 });
 

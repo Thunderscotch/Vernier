@@ -2,7 +2,21 @@ import sharp from "sharp";
 import { readUpload } from "@/lib/storage";
 
 // Cap the working image so OCR stays fast but small dims stay legible.
-const MAX = 3400;
+// Was 3400 — verified too low on a real large-format sheet (STR12-STRINGER,
+// `/investigate` 2026-07-27): at PDF_SCALE=3 that sheet renders to 7772px
+// natively, so the old cap resized it down to under half native resolution
+// (effective ~1.4x instead of the intended 3x). Re-OCR'd the SAME sheet at
+// three resolutions to isolate the effect: at 3400 several hole-count notes
+// lost their diameter digits entirely (e.g. "2-22 Ø HOLES" → "2 @ HOLES",
+// the "22" gone); at 5000 some came back partially; at full native 7772 they
+// came back complete ("2-22 HOLES", "6-14 @ HOLES"). 5600 keeps most of that
+// recovery (real digits, not just a mangled glyph) at a bounded OCR-time
+// cost (~11s/sheet measured at 5000, vs ~5s at 3400) rather than paying for
+// full native resolution on every sheet. Note: this did NOT recover
+// everything — a weld symbol's adjacent text ("SIDES") stayed unrecognized
+// even at full native resolution, so that's a different, unresolved gap
+// (likely text/graphic segmentation, not DPI) — see TODOS.md.
+const MAX = 5600;
 const PDF_SCALE = 3;
 
 /**

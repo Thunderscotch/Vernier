@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { charToClient } from "@/lib/serialize";
 
 function dispOf(c: any) {
@@ -16,21 +16,34 @@ function dispOf(c: any) {
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await req.json().catch(() => ({}));
-  const c = await prisma.characteristic.findUnique({ where: { id } });
+  const { data: c } = await supabaseAdmin.from("Characteristic").select("*").eq("id", id).maybeSingle();
   if (!c) return NextResponse.json({ error: "not found" }, { status: 404 });
 
   if (body.action === "verify") {
-    const upd = await prisma.characteristic.update({ where: { id }, data: { st: c.st === "verified" ? "auto" : "verified" } });
+    const { data: upd, error } = await supabaseAdmin
+      .from("Characteristic")
+      .update({ st: c.st === "verified" ? "auto" : "verified" })
+      .eq("id", id)
+      .select()
+      .single();
+    if (error) throw error;
     return NextResponse.json(charToClient(upd));
   }
 
   if (body.action === "setStatus" && typeof body.st === "string") {
-    const upd = await prisma.characteristic.update({ where: { id }, data: { st: body.st } });
+    const { data: upd, error } = await supabaseAdmin.from("Characteristic").update({ st: body.st }).eq("id", id).select().single();
+    if (error) throw error;
     return NextResponse.json(charToClient(upd));
   }
 
   if (body.action === "move" && typeof body.balX === "number" && typeof body.balY === "number") {
-    const upd = await prisma.characteristic.update({ where: { id }, data: { balX: Math.round(body.balX), balY: Math.round(body.balY) } });
+    const { data: upd, error } = await supabaseAdmin
+      .from("Characteristic")
+      .update({ balX: Math.round(body.balX), balY: Math.round(body.balY) })
+      .eq("id", id)
+      .select()
+      .single();
+    if (error) throw error;
     return NextResponse.json(charToClient(upd));
   }
 
@@ -44,10 +57,12 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       if (body.tp != null) data.tp = body.tp;
       if (body.tm != null) data.tm = body.tm;
     }
-    const upd = await prisma.characteristic.update({ where: { id }, data });
+    const { data: upd, error } = await supabaseAdmin.from("Characteristic").update(data).eq("id", id).select().single();
+    if (error) throw error;
     const corrected = dispOf(upd);
     if (original !== corrected) {
-      await prisma.correction.create({ data: { characteristicId: id, original, corrected, userInitials: body.by || "AI" } });
+      const { error: corrError } = await supabaseAdmin.from("Correction").insert({ characteristicId: id, original, corrected, userInitials: body.by || "AI" });
+      if (corrError) throw corrError;
     }
     return NextResponse.json(charToClient(upd));
   }
@@ -58,7 +73,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 // Remove a balloon. Drops its Correction rows first (FK), then the row itself.
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  await prisma.correction.deleteMany({ where: { characteristicId: id } });
-  await prisma.characteristic.delete({ where: { id } }).catch(() => {});
+  const { error: corrError } = await supabaseAdmin.from("Correction").delete().eq("characteristicId", id);
+  if (corrError) throw corrError;
+  await supabaseAdmin.from("Characteristic").delete().eq("id", id);
   return NextResponse.json({ ok: true });
 }

@@ -1,5 +1,5 @@
 import type { OcrLine } from "./ocr";
-import { type Bbox, bboxOf, area, allClusters, MAX_REGION_AREA_FRACTION } from "./regions";
+import { type Bbox, bboxOf, area, allClusters, MAX_REGION_AREA_FRACTION, detectRegions, inAnyRegion } from "./regions";
 import { mergeClustersByGeometry, type LineSegment } from "./geometry";
 import { detectWhitespaceBands } from "./whitespace-bands";
 
@@ -53,6 +53,22 @@ function maxAssignRadius(pageW: number, pageH: number): number {
 
 function normLabel(text: string): string {
   return text.trim().toUpperCase().replace(/\s+/g, " ");
+}
+
+// A real diagram-view candidate can legitimately be EXACTLY zero-height or
+// zero-width — a straight row/column of dimension callouts, centroids
+// perfectly aligned, is common and valid (see views.test.ts's whitespace-
+// tier case). What's never legitimate is a SMALL-BUT-NONZERO sliver: on
+// real single-diagram sheets (STR1/STR4 stringer drawings) leftover OCR
+// noise near the border — after title/table/zone exclusion still misses a
+// few stray reads — clusters into 1-11px-wide artifact strips running the
+// height of the sheet. Zero is a real signal (deliberately aligned); a few
+// stray px is not (coincidental leftover noise), so only the latter is
+// rejected.
+const SLIVER_FLOOR = 20;
+function isDegenerateBbox(b: Bbox): boolean {
+  const minDim = Math.min(b.x1 - b.x0, b.y1 - b.y0);
+  return minDim > 0 && minDim < SLIVER_FLOOR;
 }
 
 /**
@@ -138,6 +154,7 @@ function detectClusterViews(lines: OcrLine[], pageW: number, pageH: number, segm
     const memberLines = group.flatMap((idx) => clusters[idx]);
     const bbox = bboxOf(memberLines);
     if (area(bbox) > pageArea * MAX_REGION_AREA_FRACTION) continue; // degenerate mega-cluster, reject
+    if (isDegenerateBbox(bbox)) continue; // sliver — a stray artifact, not a real diagram
     const anchor = bboxOf(memberLines);
     views.push({
       id: "v" + i++,
@@ -156,7 +173,7 @@ function detectClusterViews(lines: OcrLine[], pageW: number, pageH: number, segm
 // Tier 3: whitespace-band segmentation, last resort — no keyword or geometry
 // signal, just recursive density-gap splitting (see whitespace-bands.ts).
 function detectWhitespaceViews(lines: OcrLine[]): DetectedView[] {
-  const bands = detectWhitespaceBands(lines);
+  const bands = detectWhitespaceBands(lines).filter((b) => !isDegenerateBbox(b));
   if (bands.length < 2) return [];
   return bands
     .map((bbox, i) => ({
@@ -174,10 +191,24 @@ function detectWhitespaceViews(lines: OcrLine[]): DetectedView[] {
 // A tier's result counts as "confident enough" only if most lines actually
 // landed inside some view — a split that leaves most of the sheet unassigned
 // isn't a real answer, try the next tier instead.
+//
+// "Landed inside" means inside a view's BBOX (with a small pad for boundary
+// text), NOT merely within assignViewId's nearest-anchor radius: that radius
+// is 60% of the sheet diagonal, so nearly any point on the page "assigns" to
+// SOME view and the gate could never actually fail. Verified on a real sheet
+// (STR5): the cluster tier rejected a degenerate mega-cluster holding 149 of
+// 188 candidate lines (79%) and returned the 3 leftover fragments as "the
+// views" — covering 35 lines — and the anchor-radius gate still passed it.
+// A tier that couldn't organize 4/5 of the sheet's text has no confident
+// split; measuring real bbox coverage is what makes the gate able to say so.
 function unassignedFraction(lines: OcrLine[], views: DetectedView[], pageW: number, pageH: number): number {
   if (!lines.length) return 0;
+  const pad = Math.hypot(pageW, pageH) * 0.02;
   let unassigned = 0;
-  for (const l of lines) if (assignViewId(l.cx, l.cy, views, pageW, pageH) == null) unassigned++;
+  for (const l of lines) {
+    const inSome = views.some((v) => l.cx >= v.bbox.x0 - pad && l.cx <= v.bbox.x1 + pad && l.cy >= v.bbox.y0 - pad && l.cy <= v.bbox.y1 + pad);
+    if (!inSome) unassigned++;
+  }
   return unassigned / lines.length;
 }
 
@@ -192,10 +223,24 @@ export function detectViews(lines: OcrLine[], pageW: number, pageH: number, segm
   const label = detectLabelViews(lines, pageW, pageH);
   if (label.length >= 2 && unassignedFraction(lines, label, pageW, pageH) <= 0.2) return label;
 
-  const cluster = detectClusterViews(lines, pageW, pageH, segments);
-  if (cluster.length >= 2 && unassignedFraction(lines, cluster, pageW, pageH) <= 0.2) return cluster;
+  // Tiers 2/3 have no caption to anchor on, so a title block's grid of
+  // fields or a BOM table reads to them as "spatially separate text" just
+  // like a real second diagram would — same false signal excludeRegions()
+  // already strips out for dimension-candidate extraction elsewhere in the
+  // pipeline (see regions.ts's inAnyRegion doc comment). Reuse it here so
+  // single-diagram sheets with a normal title block don't get carved into
+  // phantom "views."
+  const regions = detectRegions(lines, pageW, pageH);
+  const candidateLines = lines.filter((l) => !inAnyRegion(l, regions));
 
-  const whitespace = detectWhitespaceViews(lines);
+  // Gate over candidateLines, not raw lines: the cluster tier's job is to
+  // organize the non-region text — counting already-excluded title/table
+  // text against its coverage would penalize it for lines it was never
+  // supposed to place.
+  const cluster = detectClusterViews(candidateLines, pageW, pageH, segments);
+  if (cluster.length >= 2 && unassignedFraction(candidateLines, cluster, pageW, pageH) <= 0.2) return cluster;
+
+  const whitespace = detectWhitespaceViews(candidateLines);
   if (whitespace.length >= 2) return whitespace;
 
   // Nothing confident from any tier — prefer whatever partial result exists

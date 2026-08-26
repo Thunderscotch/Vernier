@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { fold, toSafeRegExp, matchLines, textChar } from "./search";
+import { fold, toSafeRegExp, matchLines, textChar, allTextLines } from "./search";
 import type { OcrLine } from "./ocr";
 
 const line = (text: string, over: Partial<OcrLine> = {}): OcrLine => ({ text, cx: 100, cy: 100, w: 60, h: 20, conf: 0.9, ...over });
@@ -98,7 +98,7 @@ describe("matchLines", () => {
     line("M8×1.25 - 6H"),
     line("R5.0"),
     line("TOP VIEW"),
-    line("ISMB400"),
+    line("PLT12"),
     line("SECTION A-A"),
   ];
 
@@ -115,9 +115,15 @@ describe("matchLines", () => {
   });
 
   it("dims scope keeps the grammar's noise filter; all scope does not", () => {
-    // ISMB400 is a steel profile, deliberately rejected by parseDrawingCallout.
-    expect(matchLines(lines, "ISMB400", "dims")).toHaveLength(0);
-    const all = matchLines(lines, "ISMB400", "all");
+    // PLT12 is generic plate-mark text, not a recognized grammar shape (not a
+    // single-char TAG prefix, not an IS 808 / Universal-section SEC pattern —
+    // see parse.ts) — deliberately rejected by parseDrawingCallout. Was
+    // "ISMB400" until 2026-08-15, when that specific string stopped being
+    // rejected (real Indian Standard section designations are now recognized
+    // as SEC — see parse.ts/PLAN.md), so it no longer demonstrates the noise
+    // filter and was swapped for a string that still does.
+    expect(matchLines(lines, "PLT12", "dims")).toHaveLength(0);
+    const all = matchLines(lines, "PLT12", "all");
     expect(all).toHaveLength(1);
     expect(all[0].p.type).toBe("TXT");
   });
@@ -134,6 +140,28 @@ describe("matchLines", () => {
 
   it("returns no match for a query that is not present", () => {
     expect(matchLines(lines, "zzzz", "all")).toHaveLength(0);
+  });
+});
+
+describe("allTextLines", () => {
+  // Real gap this closes (2026-08-15): lasso "Research & Balloon" (recheck's
+  // "missed" mode + bbox) never picked up plain text — only matchLines(query,
+  // "all") did, and "missed" mode has no query to give it. This is the no-query
+  // equivalent: every line the grammar rejects, unconditionally wrapped as TXT.
+  it("wraps every non-grammar line as TXT, no query needed", () => {
+    const lines = [line("TOP VIEW"), line("Ø120.0 ±0.5"), line("SEE NOTE 3")];
+    const out = allTextLines(lines);
+    expect(out.map((o) => o.l.text)).toEqual(["TOP VIEW", "SEE NOTE 3"]);
+    expect(out.every((o) => o.p.type === "TXT")).toBe(true);
+  });
+
+  it("excludes grammar-recognized lines — a real dimension is never double-counted as text", () => {
+    const lines = [line("Ø120.0 ±0.5"), line("R5.0"), line("M8×1.25 - 6H")];
+    expect(allTextLines(lines)).toHaveLength(0);
+  });
+
+  it("returns nothing for an empty input", () => {
+    expect(allTextLines([])).toHaveLength(0);
   });
 });
 

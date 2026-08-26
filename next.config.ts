@@ -18,8 +18,14 @@ const csp = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
-  // Native / worker-heavy libs: load at runtime, don't bundle.
-  serverExternalPackages: ["tesseract.js", "sharp", "@napi-rs/canvas", "unpdf", "pdf-lib", "exceljs"],
+  // Default bottom-left dev route indicator sits on top of the landing
+  // page's footer titleblock (same corner). Doesn't ship to users — dev-only
+  // — but move it out of the way rather than live with the visual clash.
+  devIndicators: { position: "bottom-right" },
+  // Native / worker-heavy libs: load at runtime, don't bundle. Both OCR
+  // engines are bundled — see src/lib/ocr/ocr.ts — the admin toggle
+  // (Admin Portal → MODELS) switches between them at runtime.
+  serverExternalPackages: ["onnxruntime-node", "ppu-paddle-ocr", "tesseract.js", "sharp", "@napi-rs/canvas", "unpdf", "pdf-lib", "exceljs"],
   async headers() {
     return [
       {

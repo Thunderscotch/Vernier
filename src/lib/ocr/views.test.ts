@@ -54,8 +54,11 @@ describe("detectViews", () => {
 
 describe("detectViews — cascade tiers", () => {
   it("falls to the cluster tier when there are no labels at all (the motivating unlabeled-sheet case)", () => {
-    const A = [line("Ø20", 200, 200), line("M8", 210, 200), line("R5", 200, 210)];
-    const B = [line("Ø30", 2400, 200), line("M6", 2410, 200), line("R3", 2400, 210)];
+    // Spread beyond MIN_VIEW_DIM (24px) in both axes — a real view's bbox is
+    // never a 10px sliver; points this tight is exactly what isDegenerateBbox
+    // exists to reject (see views.ts).
+    const A = [line("Ø20", 200, 200), line("M8", 230, 205), line("R5", 210, 230)];
+    const B = [line("Ø30", 2400, 200), line("M6", 2430, 205), line("R3", 2410, 230)];
     const views = detectViews([...A, ...B], PAGE_W, PAGE_H);
     expect(views.length).toBe(2);
     expect(views.every((v) => v.detectionMethod === "cluster")).toBe(true);
@@ -64,9 +67,9 @@ describe("detectViews — cascade tiers", () => {
   });
 
   it("merges two clusters bridged by a real drawing-line segment into one view", () => {
-    const A = [line("Ø20", 200, 200), line("M8", 210, 200), line("R5", 200, 210)];
-    const B = [line("Ø30", 2400, 200), line("M6", 2410, 200), line("R3", 2400, 210)];
-    const C = [line("Ø40", 1300, 1600), line("M10", 1310, 1600), line("R8", 1300, 1610)];
+    const A = [line("Ø20", 200, 200), line("M8", 230, 205), line("R5", 210, 230)];
+    const B = [line("Ø30", 2400, 200), line("M6", 2430, 205), line("R3", 2410, 230)];
+    const C = [line("Ø40", 1300, 1600), line("M10", 1330, 1605), line("R8", 1310, 1630)];
     const all = [...A, ...B, ...C];
 
     // No geometry: A, B, and C are 3 separate clusters, too far apart to
@@ -75,7 +78,7 @@ describe("detectViews — cascade tiers", () => {
 
     // A leader line whose endpoints land near A's and B's bboxes is evidence
     // they're one diagram — A+B collapse into a single merged view, C stays separate.
-    const bridge: LineSegment[] = [{ x1: 215, y1: 205, x2: 2395, y2: 205 }];
+    const bridge: LineSegment[] = [{ x1: 215, y1: 215, x2: 2415, y2: 215 }];
     const merged = detectViews(all, PAGE_W, PAGE_H, bridge);
     expect(merged.length).toBe(2);
   });
@@ -93,12 +96,38 @@ describe("detectViews — cascade tiers", () => {
     expect(views.every((v) => v.detectionMethod === "label")).toBe(true);
   });
 
+  it("rejects a cluster split that covers only a small fraction of the sheet's text (the STR5 mega-cluster repro)", () => {
+    // Real failure shape measured on STR5: single-linkage merged 79% of the
+    // sheet's candidate lines into one mega-cluster (rejected by the area
+    // guard as degenerate), and the 3 leftover fragments — covering 19% of
+    // the text — were returned as "the views" because the old gate measured
+    // assignment by nearest-anchor within 60% of the sheet DIAGONAL, which
+    // no point on the page ever fails. A tier that couldn't organize most of
+    // the text has no confident split and must not win.
+    const fragA = [line("Ø20", 200, 200), line("M8", 230, 205), line("R5", 210, 230)];
+    const fragB = [line("Ø30", 2400, 1500), line("M6", 2430, 1505), line("R3", 2410, 1530)];
+    // 24 lines spread evenly across the sheet, each too far from its
+    // neighbors to cluster (>eps ≈ 156px) and far from both fragments.
+    const spread: OcrLine[] = [];
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) spread.push(line("Ø" + (10 + i * 4 + j), 600 + i * 300, 500 + j * 250));
+    const views = detectViews([...fragA, ...fragB, ...spread], PAGE_W, PAGE_H);
+    // The fragment pair must NOT be the answer. (Whatever wins instead —
+    // whitespace bands, or nothing — is a separate question; the invariant
+    // this locks is "a 2-fragment cluster answer with poor coverage loses.")
+    const isFragmentPair = views.length === 2 && views.every((v) => v.detectionMethod === "cluster") && views.every((v) => v.bbox.x1 - v.bbox.x0 < 100);
+    expect(isFragmentPair).toBe(false);
+  });
+
   it("falls all the way to the whitespace tier when neither labels nor a confident cluster exist", () => {
     // Points spaced wider than the cluster tier's eps, so DBSCAN treats every
     // point as noise (no cluster reaches minPts) — but two dense spatial
-    // groups still exist for whitespace-band valley-finding to find.
-    const top = [line("Ø20", 100, 100), line("Ø22", 300, 100), line("Ø24", 500, 100)];
-    const bottom = [line("M8", 1800, 1500), line("M10", 2000, 1500), line("M12", 2200, 1500)];
+    // groups still exist for whitespace-band valley-finding to find. Each
+    // group's y is jittered (not a single shared baseline) so its bbox has
+    // real height — bboxOf uses point centers only, so 3 points sharing one
+    // exact y produces a 0px-tall bbox, which isDegenerateBbox correctly
+    // rejects (real dimension text is never bit-for-bit on one baseline).
+    const top = [line("Ø20", 100, 80), line("Ø22", 300, 105), line("Ø24", 500, 130)];
+    const bottom = [line("M8", 1800, 1480), line("M10", 2000, 1500), line("M12", 2200, 1520)];
     const views = detectViews([...top, ...bottom], PAGE_W, PAGE_H);
     expect(views.length).toBe(2);
     expect(views.every((v) => v.detectionMethod === "whitespace")).toBe(true);

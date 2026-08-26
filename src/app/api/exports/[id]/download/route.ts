@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { readFileBuf } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -7,7 +7,8 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const rec = await prisma.exportRecord.findUnique({ where: { id } });
+  const { data: rec, error } = await supabaseAdmin.from("ExportRecord").select("*").eq("id", id).maybeSingle();
+  if (error) throw error;
   if (!rec || !rec.path) return NextResponse.json({ error: "not found" }, { status: 404 });
   let buf: Buffer;
   try {

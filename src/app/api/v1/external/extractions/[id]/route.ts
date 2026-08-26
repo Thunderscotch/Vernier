@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { authenticateExternal } from "@/lib/external-auth";
 import { settleJob } from "@/lib/credits";
 
@@ -10,13 +10,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!auth.ok) return auth.res;
   const { id } = await params;
 
-  const job = await prisma.job.findUnique({ where: { id }, include: { document: true } });
+  const { data: job } = await supabaseAdmin.from("Job").select("*").eq("id", id).maybeSingle();
+  const doc = job?.documentId ? (await supabaseAdmin.from("Document").select("*").eq("id", job.documentId).maybeSingle()).data : null;
   // A job belonging to another org (or no org, i.e. an internal-team run)
   // 404s rather than 403 — existence itself must not leak cross-tenant.
-  if (!job || job.document?.organizationId !== auth.ctx.org.id) return NextResponse.json({ error: "not found" }, { status: 404 });
+  if (!job || doc?.organizationId !== auth.ctx.org.id) return NextResponse.json({ error: "not found" }, { status: 404 });
 
   await settleJob(id);
-  const fresh = await prisma.job.findUniqueOrThrow({ where: { id } });
+  const { data: fresh, error } = await supabaseAdmin.from("Job").select("*").eq("id", id).single();
+  if (error) throw error;
 
   return NextResponse.json({
     jobId: fresh.id,
@@ -25,7 +27,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     pct: fresh.pct,
     error: fresh.error,
     documentId: job.documentId,
-    drgNo: job.document?.drgNo,
-    characteristics: job.document?.charCount ?? 0,
+    drgNo: doc?.drgNo,
+    characteristics: doc?.charCount ?? 0,
   });
 }

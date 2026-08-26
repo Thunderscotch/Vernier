@@ -5,10 +5,24 @@ import type { NextRequest } from "next/server";
 // node routes). bcrypt password checks live only in the node login route.
 export const COOKIE = "vernier_session";
 
-export type Session = { sub: string; name: string; role: string; initials: string };
+export type Session = { sub: string; name: string; role: string; initials: string; forcePasswordReset: boolean };
 
+const INSECURE_DEFAULT = "dev-insecure-secret";
+
+// Dev convenience (silently fall back) vs. production safety (fail closed) —
+// the same tradeoff stripe.ts's requireStripeKey() makes for billing, but
+// unconditional here since EVERY authenticated request calls this: an
+// unset/default AUTH_SECRET in production would let anyone forge a session
+// cookie with role:"ADMIN" using the exact literal string committed below,
+// so it must never be silently accepted once NODE_ENV is "production" — this
+// throws (session sign/verify fails loudly) rather than mint a forgeable
+// token.
 function secret(): Uint8Array {
-  return new TextEncoder().encode(process.env.AUTH_SECRET || "dev-insecure-secret");
+  const raw = process.env.AUTH_SECRET;
+  if (process.env.NODE_ENV === "production" && (!raw || raw === INSECURE_DEFAULT)) {
+    throw new Error("AUTH_SECRET must be set to a real value in production — refusing to sign/verify sessions with the dev default");
+  }
+  return new TextEncoder().encode(raw || INSECURE_DEFAULT);
 }
 
 export async function signSession(s: Session): Promise<string> {
@@ -23,7 +37,7 @@ export async function verifySession(token?: string): Promise<Session | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secret());
-    return { sub: String(payload.sub), name: String(payload.name), role: String(payload.role), initials: String(payload.initials) };
+    return { sub: String(payload.sub), name: String(payload.name), role: String(payload.role), initials: String(payload.initials), forcePasswordReset: Boolean(payload.forcePasswordReset) };
   } catch {
     return null;
   }

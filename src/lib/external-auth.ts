@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import type { ApiKey, Organization } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import type { ApiKey, Organization } from "@/lib/types";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { rateLimit } from "@/lib/rate-limit";
 
 // The one auth choke point every /api/v1/external/* route calls first —
@@ -12,8 +12,19 @@ import { rateLimit } from "@/lib/rate-limit";
 const KEY_PREFIX = { live: "vk_live_", sandbox: "vk_sandbox_" } as const;
 const BEARER_RE = /^Bearer\s+(vk_(?:live|sandbox)_[A-Za-z0-9_-]+)$/;
 
+const INSECURE_DEFAULT_PEPPER = "dev-insecure-pepper";
+
+// Same fail-closed-in-production pattern as auth.ts's AUTH_SECRET — lower
+// severity here (guessing a valid key still requires the 24-byte CSPRNG raw
+// value, the pepper alone isn't sufficient), but a leaked DB dump is more
+// easily brute-forced against a known, source-committed pepper than a real
+// secret, so production must not run on the default either.
 function pepper(): string {
-  return process.env.API_KEY_PEPPER || "dev-insecure-pepper";
+  const raw = process.env.API_KEY_PEPPER;
+  if (process.env.NODE_ENV === "production" && (!raw || raw === INSECURE_DEFAULT_PEPPER)) {
+    throw new Error("API_KEY_PEPPER must be set to a real value in production — refusing to hash API keys with the dev default");
+  }
+  return raw || INSECURE_DEFAULT_PEPPER;
 }
 
 // SHA-256 + pepper, not bcrypt — every request must look a key up by its raw
@@ -57,16 +68,16 @@ export async function authenticateExternal(
   const m = BEARER_RE.exec(header);
   if (!m) return fail(401, "missing or malformed Authorization: Bearer <key>");
 
-  const key = await prisma.apiKey.findUnique({ where: { keyHash: hashApiKey(m[1]) } });
+  const { data: key } = await supabaseAdmin.from("ApiKey").select("*").eq("keyHash", hashApiKey(m[1])).maybeSingle();
   if (!key) return fail(401, "invalid api key");
   if (key.status !== "active") return fail(401, "api key revoked");
-  if (key.expiresAt && key.expiresAt.getTime() < Date.now()) return fail(401, "api key expired");
+  if (key.expiresAt && new Date(key.expiresAt).getTime() < Date.now()) return fail(401, "api key expired");
 
   const scopes = parseScopes(key.scopes);
   if (!scopes) return fail(403, "key scopes unreadable");
   if (!scopes.includes(opts.scope)) return fail(403, `missing scope: ${opts.scope}`);
 
-  const org = await prisma.organization.findUnique({ where: { id: key.organizationId } });
+  const { data: org } = await supabaseAdmin.from("Organization").select("*").eq("id", key.organizationId).maybeSingle();
   if (!org) return fail(401, "invalid api key");
   if (org.status !== "active") return fail(403, "organization suspended");
 
@@ -76,10 +87,12 @@ export async function authenticateExternal(
   if (!rateLimit(`ext:${key.id}`, rl.max, rl.windowMs)) return fail(429, "rate limit exceeded");
 
   // Throttled write — skip if fresher than 60s, so a hot polling loop
-  // doesn't hammer the DB with a write on every single request.
-  if (!key.lastUsedAt || Date.now() - key.lastUsedAt.getTime() > 60_000) {
-    await prisma.apiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
+  // doesn't hammer the DB with a write on every single request. supabase-js
+  // never rejects (errors come back as `{error}`), so this is naturally a
+  // best-effort fire-and-forget with no try/catch needed.
+  if (!key.lastUsedAt || Date.now() - new Date(key.lastUsedAt).getTime() > 60_000) {
+    await supabaseAdmin.from("ApiKey").update({ lastUsedAt: new Date().toISOString() }).eq("id", key.id);
   }
 
-  return { ok: true, ctx: { key, org, env: key.env } };
+  return { ok: true, ctx: { key: key as ApiKey, org: org as Organization, env: key.env } };
 }

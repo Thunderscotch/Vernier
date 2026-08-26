@@ -9,6 +9,8 @@ Built from the Vernier design with Next.js.
 | Route | Who | What |
 |---|---|---|
 | `/` | public | Marketing landing page |
+| `/terms` | public | Terms of Service |
+| `/privacy` | public | Privacy Policy (incl. cookies) |
 | `/login` | public | Sign in |
 | `/app` | any authenticated user | Dashboard |
 | `/app/documents` | any authenticated user | Documents list |
@@ -24,7 +26,7 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for how the app is actually built.
 ## Stack
 
 - **Next.js 16** (App Router, TypeScript) · **React 19** · **Tailwind v4** + the design's CSS-variable tokens
-- **Prisma** + **SQLite** (dev) — swap the datasource for Postgres/Mongo in prod
+- **Supabase Postgres** via `@supabase/supabase-js` — schema/RPCs/RLS live in `supabase/migrations/`
 - **Auth**: JWT session cookie (`jose`) + bcrypt, role-gated by middleware
 - **Extraction pipeline**: `unpdf` (digital-PDF text) + a staged `LOCATE→READ→PARSE→BALLOON` contract; a GPU model plugs in behind it
 - **Exports**: `exceljs` (xlsx) + `pdf-lib` (pdf)
@@ -33,29 +35,28 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for how the app is actually built.
 ## Quick start
 
 ```bash
-npm install                 # also runs `prisma generate`
-cp .env.example .env        # set AUTH_SECRET
-npm run db:push             # create the SQLite schema
-npm run db:seed             # load the sample drawing + demo users
+npm install
+cp .env.example .env        # set AUTH_SECRET + the three NEXT_PUBLIC_SUPABASE_*/SUPABASE_* vars
+                             # apply supabase/migrations/*.sql (in order) via the project's SQL Editor
 npm run dev                 # http://localhost:3000
 ```
 
-**Demo logins** (password `vernier1234`): `ananya@vernier.dev` (QC), `mihir@vernier.dev`
-(Reviewer), `rohan@vernier.dev` (Admin).
+There is currently no seed script — provision a `TeamMember` row directly in the
+Supabase project (SQL Editor or a one-off script) to get a first admin login.
 
 ## Scripts
 
 - `npm run dev` — dev server
-- `npm run build` — `prisma generate && next build`
+- `npm run build` — `next build`
 - `npm start` — production server
 - `npm run typecheck` / `npm run lint`
-- `npm run db:push` / `npm run db:seed`
 
 ## Production notes
 
-1. Set `AUTH_SECRET` to a long random value and `DATABASE_URL` to a managed Postgres.
+1. Set `AUTH_SECRET` to a long random value and the `SUPABASE_*` vars to the target project.
 2. `npm run build && npm start` (or the Docker image — see `Dockerfile`).
-3. Run `prisma migrate deploy` (or `db:push`) then `db:seed` against the prod DB once.
+3. Apply `supabase/migrations/*.sql` (in order, via the SQL Editor) against the prod
+   project once, before first start.
 4. Swap points, each behind a single module: storage (`src/lib/storage.ts` → S3/MinIO),
    queue (in-process → Redis/BullMQ), extraction model (`src/lib/ocr/pipeline.ts` READ stage →
    the GPU `/locate /read /parse` service).

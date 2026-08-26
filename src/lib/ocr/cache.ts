@@ -1,12 +1,12 @@
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { ocrLines, type OcrLine } from "./ocr";
 import { vectorLines, analyzePdf } from "./vector";
 import { pdfRenderScale } from "./raster";
 
-// OCR is the expensive stage: it rasterizes a rotated copy and runs Tesseract
-// over the page twice (see ocr.ts). Search is iterative by nature, so re-OCRing
-// per query would make it unusable. Cache the lines once per rendered image;
-// every later read is a JSON parse.
+// OCR is the expensive stage: it runs PaddleOCR (detection + recognition,
+// see ocr.ts) over the rendered page. Search is iterative by nature, so
+// re-OCRing per query would make it unusable. Cache the lines once per
+// rendered image; every later read is a JSON parse.
 //
 // The cache is keyed by (documentId, page) — one row per real sheet, not one
 // per document — with the imagePath it was built from as the invalidation
@@ -16,7 +16,7 @@ import { pdfRenderScale } from "./raster";
 
 // Collapse concurrent misses on one image into a single OCR run. Per-process
 // only (fine for this single-container deploy); without it, N simultaneous
-// searches on a cold document would each spawn a Tesseract worker. Keyed by
+// searches on a cold document would each spin up a PaddleOCR service. Keyed by
 // imagePath, which is already unique per (document, page) — see raster.ts's
 // page-suffixed filenames.
 const inflight = new Map<string, Promise<OcrLine[]>>();
@@ -32,15 +32,15 @@ function parseLines(json: string): OcrLine[] | null {
 
 /** Cached lines if this page has already been OCR'd, else null. No work. */
 export async function peekOcrLines(documentId: string, imagePath: string, page = 1): Promise<OcrLine[] | null> {
-  const row = await prisma.ocrCache.findUnique({ where: { documentId_page: { documentId, page } } });
+  const { data: row } = await supabaseAdmin.from("OcrCache").select("*").eq("documentId", documentId).eq("page", page).maybeSingle();
   if (!row || row.imagePath !== imagePath) return null;
   return parseLines(row.lines);
 }
 
 /** Persist a fresh OCR result. Called by the upload pipeline and on cache miss. */
 export async function putOcrLines(documentId: string, imagePath: string, lines: OcrLine[], page = 1): Promise<void> {
-  const data = { imagePath, lines: JSON.stringify(lines) };
-  await prisma.ocrCache.upsert({ where: { documentId_page: { documentId, page } }, create: { documentId, page, ...data }, update: data });
+  const { error } = await supabaseAdmin.from("OcrCache").upsert({ documentId, page, imagePath, lines: JSON.stringify(lines) }, { onConflict: "documentId,page" });
+  if (error) throw error;
 }
 
 /**
@@ -62,7 +62,7 @@ export async function getOcrLines(documentId: string, imagePath: string, page = 
     // different text, different boxes, no signal that anything changed. A
     // legacy doc (extractMethod: null, predates this column) keeps today's
     // exact behavior: OCR on miss.
-    const doc = await prisma.document.findUnique({ where: { id: documentId }, select: { extractMethod: true, srcPath: true, fileMime: true } });
+    const { data: doc } = await supabaseAdmin.from("Document").select("extractMethod,srcPath,fileMime").eq("id", documentId).maybeSingle();
     const isPdf = /pdf/i.test(doc?.fileMime || "") || /\.pdf$/i.test(doc?.srcPath || "");
     const lines =
       doc?.extractMethod === "vector" && doc.srcPath && isPdf

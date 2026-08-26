@@ -16,7 +16,7 @@ flowchart TD
     C --> D["LOCATE: rasterize to PNG"]
     D --> E{READ}
     E -->|"digital CAD PDF\n(has text layer)"| F["vectorLines():\ncluster PDF text items,\nrotation-aware"]
-    E -->|"scan / image\n(no text layer)"| G["ocrLines():\nTesseract OCR"]
+    E -->|"scan / image\n(no text layer)"| G["ocrLines():\nTesseract or PaddleOCR\n(admin-toggled)"]
     F --> H[("OcrCache\n(read once, reused)")]
     G --> H
     H --> I["detectRegions():\ntitle + table bboxes"]
@@ -89,11 +89,17 @@ Inside `Vernier.tsx`:
   `componentDidMount` (deep link / refresh) and `componentDidUpdate` (in-app nav, browser
   back/forward). Has an early-return guard when `activeDoc?.id === id` — returning to the
   document that's already open must not refetch or reset zoom/selection/mid-edit state.
+  Sets `docLoading` true for the duration of the fetch (cleared on success, not-found, and
+  error) so `Workspace.tsx` can distinguish "still fetching" from "genuinely no document
+  open" — `hasDoc` (`!!activeDoc`) alone can't tell them apart, since `activeDoc` stays
+  `null` for the whole fetch. Mirrors the existing `imgLoading` pattern used for the canvas
+  image.
 - Workspace deliberately has **no rail entry** — reachable only via `openDocument`, never a
   bare nav target. This is intentional (see PLAN.md `2026-07-14`), not an oversight.
 
 Auth: `src/proxy.ts` (Next 16's renamed middleware) gates every non-public path
-(`/`, `/login*`, `/api/auth/*`, `/api/v1/external/*`, static assets are public) and
+(`/`, `/login*`, `/signup*`, `/reset-password*`, `/terms*`, `/privacy*`, `/api/auth/*`,
+`/api/v1/external/*`, static assets are public) and
 redirects to `/login?next=<path>`. It is path-agnostic, so it needed no change when
 `/app` fanned out into sub-routes. `/api/v1/external/*` is public at the proxy layer
 specifically because it has its own gate — see "External partner API" below.
@@ -102,46 +108,200 @@ specifically because it has its own gate — see "External partner API" below.
 
 `src/lib/ocr/pipeline.ts`'s `runPipeline()`: **LOCATE** (rasterize the upload to a
 canvas-ready PNG, `raster.ts`) → **READ** (either native PDF text via `unpdf`/`vector.ts`
-for a "digital CAD PDF," or `tesseract.js` OCR via `ocr.ts` for a scan) → **PARSE** (the
-regex grammar in `parse.ts` turns a line of text into a typed characteristic — DIA, THD,
-GDT, HOL, CBORE, CSK, DEP, etc.) → **BALLOON** (number + place, `placeParsed`/
-`computeNumbering`).
+for a "digital CAD PDF," or `ocrLines()` (`ocr.ts`) for a scan) → **PARSE** (the regex
+grammar in `parse.ts` turns a line of text into a typed characteristic — DIA, THD, GDT,
+HOL, CBORE, CSK, DEP, etc.) → **BALLOON** (number + place, `placeParsed`/`computeNumbering`).
 
-- The vector (native-text) path is exact and instant; the OCR path is ~5s/sheet and
-  probabilistic (`conf` reflects it).
+- The vector (native-text) path is exact and instant; the OCR path is probabilistic
+  (`conf` reflects it).
+- **Two OCR engines both ship, admin-toggleable at runtime** (2026-08-15) — Tesseract.js
+  (original engine) and PaddleOCR (`ppu-paddle-ocr`, ONNX Runtime, `V5_EN_SERVER_MODEL`,
+  `"per-box"` strategy). `ocrLines(pngPath, engine?)` in `ocr.ts` is the single choke
+  point every caller goes through (same shape as `excludeRegions`/`parsePairs`); with no
+  explicit `engine` it reads the live choice via `getOcrEngineSetting()` (`Setting` table,
+  key `ocrEngine`, default `"paddle"`), and if that Supabase read fails it falls back to
+  the default rather than throwing — extraction must not hard-fail because the settings
+  read hiccuped. Admin flips the live engine in Admin Portal → MODELS → OCR ENGINE
+  (`PATCH /api/admin/ocr-engine`, `requireAdminSession`-gated, logs an `AuditEvent`);
+  takes effect on the next extraction, does not retroactively re-run already-extracted
+  documents. Real measured numbers on the same STR12-STRINGER test sheet: Tesseract
+  ~10s/sheet, 637 lines; PaddleOCR ~75s/sheet, 231 lines (fewer, larger, more accurate
+  merged text regions vs Tesseract's more fragmented ones — see PLAN.md's earlier
+  Tesseract→PaddleOCR entry for the real before/after characteristic-count comparison
+  that motivated adding PaddleOCR in the first place). PaddleOCR remains the shipped
+  default; Tesseract is the fast/fallback option, not slated to become the default.
+  Runs as an async, progress-polled `Job`, not a blocking request, so a slower READ
+  stage lengthens the progress bar rather than freezing the UI.
 - OCR lines are cached per document (`cache.ts`/`OcrCache` table) so search and recheck
   never re-OCR — a drawing is read once.
-- Sheet 1 only today — multi-sheet extraction is tracked as the single highest-priority
-  gap in TODOS.md; do not build new features that assume it works.
+- Multi-sheet extraction (LOCATE/READ/PARSE/BALLOON per real page, `DocumentPage`
+  model, sheet-scoped recheck/search) shipped 2026-07-25 — safe to build features that
+  assume it works.
+- `parsePairs()` (the PARSE choke point `runPipeline` and recheck's full-mode redetect
+  both call) runs a second pass after the main per-line grammar: `findChainedSingleDigits`
+  (`regions.ts`) promotes a bare single digit to a `LIN` dimension when it shares a
+  printed row/column baseline with an already-confirmed multi-digit dimension nearby — the
+  grammar itself still never accepts a single digit alone (too noisy, see `parse.ts`'s
+  `LIN` floor), this only recovers one sitting in a real dimension chain next to a
+  confirmed value.
+- **Extraction categories** (`lib/characteristic.ts`'s `CATEGORIES`) group the grammar's
+  raw `type`s one level up, for the "EXTRACT" multi-select filter (`Workspace.tsx`, sits
+  directly below the SCOPE selector) — `categoryOf(type)` maps every grammar type to
+  exactly one category, falling back to `DIMENSION` for anything unmapped rather than
+  silently disappearing. Current categories: `DIMENSION` (DIA/RAD/ANG/THD/CHM/CBORE/CSK/
+  DEP/LIN/SRF/THK), `HOLE`, `GDT`, `TAG` (part-mark leader tags — single-letter prefix +
+  2-5 digits, case-insensitive since 2026-08-15, e.g. `p1110`, `B281`; plus two
+  whitelisted multi-char exceptions, each with its own digit floor since real evidence
+  differs: `CHQD` + 2-5 digits for chequered-plate panel marks, `ag` + 1-5 digits added
+  2026-08-20), and `SEC` (structural steel section designations — IS 808 Indian Standard
+  prefixes like `ISMB300`/`ISMC75`, an angle-specific compound leg×leg×thickness form
+  (`ISA50X50X6`, added 2026-08-20 — beams/channels are one trailing number, an angle
+  inherently has two legs + a thickness), and British/European Universal Column/Beam
+  like `UC254X254X73` — added 2026-08-15). `THK` (plate thickness, `PLT<n> THK.`, added
+  2026-08-15) rides in
+  `DIMENSION` rather than getting its own filter row — it's a measured value like `DEP`,
+  not an identifier like `TAG`/`SEC`. `TEXT` (added 2026-08-20) is `TXT` — a matched line
+  the grammar rejects, wrapped by `search.ts`'s `textChar()` so it can still balloon;
+  previously unmapped (rode the `DIMENSION` fallback with no independent toggle). All
+  categories default checked (empty `extractCats` state means "no filter"), so a
+  newly-recognized type is visible immediately, no user action needed.
+- **The EXTRACT filter also governs export**, not just the on-screen view (since
+  2026-08-15 — `lib/characteristic.ts`'s `filterByCategories()`, called both by
+  `categoryVisible()` client-side and by `exports/route.ts` server-side, one
+  implementation). `exportNow()` sends the client's `extractCats` alongside `tpl`/
+  `balloons`; the route filters once, right after the DB fetch and before
+  `buildExport()`, so every template (balloon PDF, inspection PDF, chars xlsx, FAI
+  xlsx) inherits it with no per-generator change. The Exports screen's PDF preview
+  (`buildOverlay({static:true})`) applies the same filter so the preview never shows
+  more than the real download will — unlike the search-query filter and region-scope/
+  reorder-mode, which stay `static`-exempt (genuinely transient "what am I looking at"
+  UI state, not a deliberate export-affecting curation). The external partner API's
+  `.../documents/{id}/exports` does NOT apply this filter — there's no client
+  `extractCats` state in a stateless API call; it exports everything, unchanged.
 
 ## Region detection (title / table / view)
 
-`src/lib/ocr/regions.ts` is deliberately pure (no Prisma, no server-only imports) so the
+`src/lib/ocr/regions.ts` is deliberately pure (no Supabase, no server-only imports) so the
 exact same detection runs both server-side (persistence) and client-side (search's
 part-mark lookup, the title/view scope UI). All three detectors share one philosophy:
 **content-anchored, not fixed page zones**, and **disclosed gap, not silent wrong answer**
 — an unrecognized caption means "not detected," never a wrong region.
 
-- **Title** (`findTitleRegion`): keyword-anchored (`SCALE`, `DRAWN`, `REV.`, ...), densest
-  spatial cluster, area-sanity-capped.
+- **Title** (`findTitleRegion`): keyword-anchored (`SCALE`, `DRAWN`, `REV.`, `DRAWING`,
+  `LICENSOR`, ...), densest spatial cluster (420px gap, widened 2026-08-18 from 320 — a
+  larger multi-row corporate titleblock spreads wider than the sample this was first tuned
+  against), area-sanity-capped. As of 2026-08-26 the cluster seeds a full-text-EXTENT bbox
+  (the old center-only bbox stopped at the outermost label's center) which then ABSORBS
+  the label-less value text the labels annotate (the values row under `SCALE`/`DRAWING
+  NO.`, the revision-history entry row above the `REV./DATE/REVISION` header, the
+  company/address block) — any line whose extent comes within ~2 line-heights of the
+  growing box, iterated to a fixpoint; detected-table and zone-strip bboxes are
+  absorption-blocked (a BOLT LIST table sits 27px from the title border on the real STR5
+  sheet), and a grown box that trips the area cap falls back to the seed extents, never
+  to null. Detection only ever returns a bbox + raw OCR lines —
+  turning that into actual fields (`CLIENT: X` → `{client: "X"}`) is a separate layer,
+  `src/lib/ocr/titleblock.ts`'s `parseTitleFields()` (pure, IO-free, same one-concern-per-
+  file split as detection vs. matching vs. grammar) — handles both a label+value on one OCR
+  line and a label alone on its own line (OCR split a merged cell, same failure mode
+  `findTableRegions`' header-continuation handling already accounts for). Surfaced in the
+  workspace's TITLE region tab as label/value pairs (raw lines still shown, collapsed,
+  below); an explicit "Apply to document" button writes `drawingNo/title/rev` onto
+  `Document.drgNo/title/revision` via `PATCH /api/documents/[id]` (added 2026-08-18 — no
+  write path for these fields existed before; `drgNo`/`title` were set once from the
+  uploaded filename at ingest, `revision` was never written by any code path). Explicit and
+  user-triggered only — the filename-derived title/drgNo may already be intentional, so
+  nothing writes automatically.
 - **Table** (`findTableRegions`): caption-anchored (`BILL OF MATERIALS`, `SUMMARY OF
-  STEEL`, ...) — anchoring on the caption FIRST (not a generic "header-shaped row" scan)
-  is what prevents an unrelated schedule elsewhere on the sheet from false-positiving.
-  Persisted as `DrawingTable` rows (`src/lib/ocr/tables.ts`'s `detectAndPersistTables`).
-  Both title and table regions are **exclusion** zones — `excludeRegions`/`inAnyRegion` is
-  the single choke point `pipeline.ts` and `recheck/route.ts` both call before a line can
-  become a balloon candidate.
+  STEEL`, `LOCATION LIST`, `BOLT LIST`, ...) — anchoring on the caption FIRST (not a
+  generic "header-shaped row" scan) is what prevents an unrelated schedule elsewhere on
+  the sheet from false-positiving. Since 2026-08-26 each caption re-groups rows from ONLY
+  its own x-window's lines (`tryStructuredTable`) instead of filtering globally-grouped
+  rows: two tables sharing a row-height band used to corrupt each other's row bands
+  DURING grouping (LOCATION LIST's header split the BOM's header across two bands on the
+  real STR5/STR2 sheets, so the BOM was never structurally captured), which no
+  after-the-fact filter could repair. The caption window (±650px of the caption's center)
+  only bootstraps the header search; once a header row is found its column ANCHORS define
+  the table's real x-extent and the walk re-runs with an anchor-derived window (one
+  column pitch of margin) until the anchor set stops growing — a caption printed at its
+  table's left edge no longer loses the rightmost column (BOM's "Material" column,
+  724px from the caption center). Body extension is bounded by a 120px row-gap cap
+  (local rows no longer run out the way globally-grouped ones did); a header-SHAPED row
+  that carries digits is a table FOOTER ("Wt. Per Assy: 122.7 kg's"), captured as
+  content rather than treated as the next table's boundary; the header-continuation
+  cutoff scales with the header's line height (floored at the original 24px — a real
+  "No." continuation sits 25px below its "SR." header at h=25). Zone-strip marks are
+  filtered out before table detection ever sees them (frame furniture, never table
+  content). Persisted as `DrawingTable` rows (`src/lib/ocr/tables.ts`'s
+  `detectAndPersistTables`). Both title and table regions are **exclusion** zones —
+  `excludeRegions`/`inAnyRegion` is the single choke point `pipeline.ts` and
+  `recheck/route.ts` both call before a line can become a balloon candidate.
+- **Border zone** (`findBorderZoneRegions`) — ISO 7200/ASME Y14.1 grid-reference marks:
+  bare "1".."16"-style numbers along the top/bottom borders AND (since 2026-08-26)
+  single letters "A".."L" down the side borders (`ZONE_LETTER`/`zoneOrd`; a strip must be
+  homogeneous — all numbers or all letters — and "ascending" means alphabet order for a
+  letter strip). Detected by TWO independent signals, not distance-from-edge
+  alone: (1) still margin-restricted (`BORDER_MARGIN_FRACTION`, 0.08 — widened from an
+  original 0.03 after measuring the real corpus: the strip's actual offset from the edge
+  ranges from <1% to ~5.7% of page height/width depending on template, so a document like
+  SC7 sat entirely outside the old 3% cutoff and its zone marks ballooned as real LIN
+  dimensions), (2) row/column-aligned (`ZONE_ROW_TOLERANCE`) AND in strictly ascending
+  reading order (`isSequentialRun`) — the real signal that separates a genuine zone strip
+  from an edge-adjacent coincidence (verified against the real corpus: a repeated real
+  "27" dimension near SC3's top margin has only 2 occurrences and isn't excluded; a
+  mid-page sequential run isn't near any edge and isn't excluded either). One small padded
+  box per hit, not one strip-wide bbox, so a real note printed close to the strip (e.g. a
+  bolt-spec THD note) isn't swept in just for sharing its overall bounding box.
 - **View** (`src/lib/ocr/views.ts`'s `detectViews`) — a *separate* sheet can contain
   multiple diagram views (FRONT VIEW / SECTION A-A / DETAIL B, all on one page — distinct
-  from multi-sheet). Anchored on view-label keywords (`VIEW_LABEL` regex), then every
-  dimension-callout line is assigned to its **nearest** label (not a tight cluster — a
-  view's own dimensions can spread across a large fraction of the sheet). Zero or one
-  detected label degrades to "no views" — numbering falls back to plain reading order.
-  Persisted as `DrawingView` rows, upserted by `(documentId, sheet, label)`. Views are a
-  **grouping** concept, not an exclusion one — never added to `excludeRegions` (a view's
-  bbox covers most of the sheet; excluding it would delete nearly every balloon).
+  from multi-sheet). Three cascading tiers, each only engaging when the one before it
+  isn't confident enough: (1) label-anchored — `VIEW_LABEL` keyword regex, then every
+  dimension-callout line assigned to its **nearest** label (not a tight cluster — a
+  view's own dimensions can spread across a large fraction of the sheet); (2)
+  geometry-cluster — DBSCAN-style centroid clustering, optionally merged across real
+  drawing-line geometry; (3) whitespace-band — recursive density-valley splitting, last
+  resort. Zero or one confident result from every tier degrades to "no views" —
+  numbering falls back to plain reading order. Persisted as `DrawingView` rows, upserted
+  by `(documentId, sheet, label)`. Views are a **grouping** concept, not an exclusion
+  one — never added to `excludeRegions` (a view's bbox covers most of the sheet;
+  excluding it would delete nearly every balloon). Tiers 2/3 have no caption to anchor
+  on, so — as of 2026-07-27 — they run over the SAME title/table/border-zone-excluded
+  line set `excludeRegions` produces (`detectRegions`/`inAnyRegion`), not the raw line
+  list: without it, a title block's field grid or a BOM table reads as "spatially
+  separate diagram content" and fabricates phantom views on ordinary single-diagram
+  sheets. Candidate bboxes under `isDegenerateBbox`'s sliver floor (small-but-nonzero in
+  one axis — a stray artifact strip, not a real diagram) are also rejected; an *exactly*
+  zero-height/width bbox (a genuine straight row/column of callouts) is not.
+  A tier's result only wins if it actually organized the text it was given: since
+  2026-08-26 `unassignedFraction` measures real BBOX coverage (inside a view's bbox
+  ± a small pad) instead of nearest-anchor distance — the old radius was 60% of the
+  sheet diagonal, so no point on the page ever failed it, and on the real STR5 sheet
+  the cluster tier passed the gate having organized only 19% of the candidate lines
+  (the other 81% sat in a mega-cluster the area guard had rejected). The cluster-tier
+  gate also runs over the region-EXCLUDED candidate set it clusters, not the raw lines.
+  Persistence (`detectAndPersistViews`) now RECONCILES on every run: auto-detected
+  rows whose `detectionKey` the current detection no longer produces are deleted
+  (`Characteristic.viewId` references nulled first — the FK has no ON DELETE);
+  manual views and manually-resized boxes are never touched. Without this, runs whose
+  cascades resolved to different tiers accumulated BOTH tiers' rows forever (the real
+  STR5 document showed 12 rows — 9 whitespace + 3 cluster — for one detection's worth
+  of views).
   **Known gap**: the keyword vocabulary is a fixed list and unvalidated against a real
-  multi-view drawing (no sample in the corpus has more than one view yet) — see TODOS.md.
+  multi-view drawing with LABELED views; on the now-available unlabeled multi-diagram
+  sample (STR5) the text-centroid tiers produce plausible counts but their boxes are
+  density artifacts, not true diagram boundaries — adjacent diagrams' callouts sit
+  closer than any workable clustering eps, so only linework-based segmentation can
+  genuinely separate them (see TODOS.md). Separately, `raster-edges.ts`'s OpenCV line
+  extraction finds ~0-1 usable segments on real non-vector-PDF renders, so tier 2's
+  geometry-assisted cluster merging essentially never engages outside a digital-CAD
+  PDF — see TODOS.md.
+
+**Reorder mode's Resize tool** (`Vernier.tsx`'s `buildOverlay`/`startResizeHandle`) draws
+8 corner/edge grab handles on a view container when `reorderTool === "resize"`; dragging
+one moves only that side (`resizeView`/persistence unchanged), keeping the opposite side
+anchored. The prior click-anywhere-on-the-body behavior (`startResizeView`, redraws the
+whole box from the click point) is unchanged and still fires when a drag doesn't start on
+a handle — the right tool when the auto-detected box is badly wrong rather than just
+slightly off.
 
 ## Numbering
 
@@ -175,7 +335,35 @@ re-translated to wildcards, and the wildcard **count is capped at 3** — escapi
 stops nested-quantifier ReDoS but not the separate "many chained `.*`" ReDoS shape, which
 is why the cap exists (see `search.test.ts`'s regression test).
 
-## Data model (`prisma/schema.prisma`)
+## Data access layer
+
+All data lives in a real Supabase Postgres project, read/written directly via
+`@supabase/supabase-js` (`src/lib/supabase/admin.ts`'s `supabaseAdmin`, the service_role
+client — bypasses Row Level Security by design, same trust model Prisma's direct SQLite
+access had). Every table has RLS enabled with zero policies (`supabase/migrations/
+20260802000002_lock_down_rls.sql`) — default-deny for the anon/browser key; all real
+authz lives in the route/proxy layer (`src/proxy.ts`, `getIdentity`, `docScope`), not in
+Postgres policies.
+
+PostgREST (what supabase-js talks to) has no equivalent to a multi-statement DB
+transaction held open across sequential calls — anywhere the app genuinely needs atomic
+multi-row/multi-table writes, that logic lives in a Postgres RPC (plpgsql function)
+instead, called via `supabaseAdmin.rpc(...)`. See `supabase/migrations/
+20260802000001_rpc_functions.sql` (`claim_free_doc`, `ensure_account_transactional`,
+`pipeline_commit_characteristics`, `renumber_characteristics`, `hold_credits`,
+`settle_job`, `grant_credits`, `record_stripe_event_and_grant`) and `supabase/migrations/
+20260802000003_rpc_functions_2.sql` (`update_characteristics_fields`,
+`upsert_drawing_views`). A few narrow, low-risk read-then-branch sequences (e.g.
+`documents/[id]/recheck`'s full-mode dedup pass) are a disclosed, accepted non-atomicity
+gap rather than a plpgsql port of their geometry logic — see PLAN.md's 2026-08-03 entry.
+
+`src/lib/supabase/database.types.ts` is a hand-written `Database` type (no Supabase CLI
+access in this environment to generate one) mirroring the migrations exactly — every
+table needs a `Relationships` field (even if empty) for `@supabase/postgrest-js`'s type
+inference to resolve rows to real types instead of `never`; a table used in an embedded
+`select("*, Other(cols)")` needs *real* relationship metadata there, not an empty array.
+
+## Data model (`supabase/migrations/`)
 
 - `Document` — one uploaded drawing. `status`: `queue` (uploaded, method not chosen yet) →
   `proc` (extracting) → `review`/`ok` or `fail`. `srcPath`/`imagePath` are the upload and
@@ -199,10 +387,15 @@ is why the cap exists (see `search.test.ts`'s regression test).
 `POST /api/uploads` only **analyzes** (page count, vector-vs-scan classification,
 thumbnails) and creates a `Document` with `status:"queue"`. `POST
 /api/documents/[id]/extract` is phase 2, run once the user confirms a method — it does an
-atomic `updateMany({where:{status:{in:["queue","fail"]}}})` claim so two concurrent
-extract calls can't double-run the pipeline, and a failed extraction can be retried (not
-just a fresh queue). `DELETE /api/documents/[id]` cancels an abandoned `queue`/`fail`
-document — narrowly scoped, never touches a document with real characteristics.
+atomic claim (`.update({status:"proc",...}).eq("id",id).in("status",["queue","fail"])`,
+checking the returned row count) so two concurrent extract calls can't double-run the
+pipeline, and a failed extraction can be retried (not just a fresh queue). `DELETE
+/api/documents/[id]` cancels an abandoned `queue`/`fail` document — narrowly scoped,
+never touches a document with real characteristics. Two client entry points call it: the
+upload dialog's ✕/Cancel (`cancelUpload()`, the original), and the documents list's ⋯
+popover → "Remove document" (added 2026-08-20, `docsList()`'s `canRemove` mirrors the
+route's own `queue`/`fail` scope, so the button only ever appears where it would
+actually work — see PLAN.md for why "any document" was deliberately not built here).
 
 ## External partner API + credit ledger
 
@@ -292,6 +485,125 @@ internal `/app`/`/admin` auth path.
   /extractions/{id}` is the complete alternative for this pass), postpaid/subscription
   billing models, auto-recharge.
 
+## Self-serve subscriptions (beta -> paid)
+
+A second, parallel customer population — public self-serve `Account`s, distinct from
+`TeamMember` staff and from the `Organization`/`ApiKey` external partners above. Gated by
+one admin-flippable `Setting` (`subscriptionsEnabled`) so the product can launch in beta
+(unrestricted) and later start charging without a code change.
+
+- **Identity**: Supabase Auth `auth.users` is one global identity pool shared by staff and
+  self-serve customers (`src/lib/identity.ts`'s `getIdentity()`) — precedence is staff-wins.
+  `src/proxy.ts` is staff-first: the existing jose-JWT staff branch runs unchanged, `/admin`
+  is reachable only through it, and everything else falls back to a lighter self-serve check
+  (a valid Supabase session + the first-party `REMEMBER_COOKIE`, not a full DB lookup — route
+  handlers call `getIdentity()` themselves when they need the real `Account`).
+- **Signup**: `/signup` (name + email/password + confirm-password, client-validated —
+  Google OAuth is a deferred, additive follow-up). `POST /api/auth/self-serve` uses
+  `supabaseAdmin.auth.admin.createUser({..., email_confirm: true})`, not the anon
+  `signUp()` — the admin API bypasses Supabase's project-level "Confirm email" setting
+  entirely, so a new signup always passes straight through to `/app`, never stalls on a
+  confirmation email regardless of that dashboard setting. Immediately followed by a real
+  `signInWithPassword` on the request-bound client (the only way to get an httpOnly
+  session cookie written — `admin.createUser()` itself creates no session), then
+  `ensureAccount()` (`src/lib/signup.ts`, device/IP abuse-gated: a device/IP that already
+  claimed an `Account` gets 0 free docs on a second one).
+- **Free tier**: `Account.freeDocsLimit/freeDocsUsed` (default 3/0), claimed atomically via
+  the `claim_free_doc` RPC. Claimed in `POST /api/documents/[id]/extract` — the real
+  pipeline-kickoff point, matching where the paid-partner ledger holds credits, not the
+  earlier analyze-only `/api/uploads` step.
+- **Tenancy**: `Document.accountId`, set on upload when the caller is a self-serve `Account`.
+  `bootstrap.ts` scopes every query by it (mirrors the existing `organizationId` exclusion) —
+  a customer sees only their own documents, staff see neither partner nor self-serve docs.
+- **Subscriptions**: `SubscriptionPlan` (admin-manageable catalog, mirrors `CreditPack`) +
+  `Subscription` (one row per Stripe subscription object, never deleted on cancel — history
+  for churn reporting). `Account.currentSubscriptionId` is an O(1) pointer the webhook keeps
+  current. `past_due` still counts as active access (Stripe's own Smart Retries own the
+  dunning window — no grace-period timer code on our side).
+- **Stripe**: `POST /api/subscribe/checkout` (mode:"subscription"), `POST
+  /api/subscribe/portal` (Billing Portal — the one self-service cancel path), `GET
+  /api/subscribe/plans`. A **dedicated** webhook, `POST
+  /api/stripe-subscriptions/webhook` (own secret, `STRIPE_SUBSCRIPTION_WEBHOOK_SECRET`) —
+  deliberately separate from the external-partner webhook above (different customer
+  population, same reasoning as keeping `Organization` and internal teams apart). Handles
+  `checkout.session.completed` (subscription mode), `customer.subscription.created/updated/
+  deleted`, all funneled into one upsert-by-`stripeSubscriptionId` helper
+  (`src/lib/billing.ts`) — idempotent by construction (every write is the full current
+  state), no separate dedupe table needed.
+- **Admin toggle**: `GET`/`PATCH /api/admin/billing` (ADMIN role only, not REVIEWER — money-
+  moving, same precedent as the partner-API admin routes; **not** the generic `PATCH
+  /api/settings`, which has no admin gating). `AdminPortal.tsx`'s **BILLING** tab: the
+  BETA/SUBSCRIPTIONS toggle, the plan catalog (create = a real Stripe recurring Price), and a
+  read-only subscriptions list. Turning subscriptions off does **not** cancel or refund
+  existing paid subscriptions — only stops gating new free-tier exhaustion.
+- **Customer UI**: a paywall card in the upload modal (`Modals.tsx`, `upPhase:"paywall"`)
+  when extraction 402s with `SUBSCRIPTION_REQUIRED`, and a minimal "Manage subscription" link
+  in Settings (`isAccount` flag from `/api/bootstrap`) — not a full self-serve-customer
+  redesign of `/app` (deferred, see TODOS.md).
+- **Deferred** (see TODOS.md): Google OAuth, per-route ownership scoping beyond
+  `bootstrap`/`extract`, `invoice.*` webhook handling (status sync is already correct
+  without it), in-app plan upgrade/downgrade, auto-handling existing subscribers on toggle-
+  off, "remember me" UI, a full self-serve customer UI pass.
+
+## Marketing landing page
+
+`src/app/page.tsx` -> `src/components/LandingPage.tsx` (composes `Hero` / `Problem` /
+`Stations` (3 sub-stations) / `Proof` / `Cta`, all under `src/components/landing/`).
+Design/animation lineage: same design-system family as another product's marketing site
+(shared fonts, `seg()`/`backOut()` easing math, isometric CAD-part projection) — Vernier's
+version is a from-scratch, Vernier-content-only reimplementation, ported for exact UI/
+animation/transition parity (2026-08-08).
+
+- **Scroll-pinned storytelling**: each act (`Hero`, `Problem`, each `Station`, `Cta`) is a
+  tall (`240vh`-`320vh`) host with a `position: sticky` inner stage; `useScroll({target,
+  offset:["start start","end end"]})` drives either `useTransform`-bound motion values or
+  an imperative `apply(p)` function via `useMotionValueEvent`. `seg()`/`backOut()` are
+  redefined per-file, not centralized.
+- **Isometric CAD rendering**: hand-rolled `rot()`/`prj()`/`mix()` projection + per-face
+  lighting + painter's-algorithm depth sort, used in both `Hero.tsx` (flat-drawing ->
+  wireframe -> shaded-solid reveal) and `CtaTurntable.tsx` (rotating stamped part). See
+  `CtaTurntable.tsx`'s `BOSS_Y` comment for a documented anchor-point bug fix.
+- **Station 2 node-graph** (`Stations.tsx`, `buildStation2Graph()`): deterministic
+  Park-Miller LCG (`seed = seed*16807 % 2147483647`), computed once at module scope with a
+  fixed seed (SSR/CSR hydration-safe), nearest-neighbor edge mesh, `TYPES`-labeled satellite
+  nodes around a `SPW-2214-A` hub — reuses `Stations.tsx`'s own `TYPES` array rather than
+  inventing new copy. Nodes are placed below a `CARD_CLEAR` line so the graph never fights
+  the floating classify-card's text for space.
+- **Landing-local theme toggle** (`LandingNav.tsx`): `data-theme="light"|"dark"` on
+  `<html>`, same attribute/values convention as the authenticated app's `Vernier.tsx`
+  `themeV()`/`syncTheme()`, but persisted to `localStorage["vernier_lp_theme"]` instead of
+  the server — deliberately separate from `/app`'s server-persisted per-account theme,
+  since the landing page has no logged-in account. Bootstrapped in a `useLayoutEffect`
+  (not a lazy `useState` initializer) so the client's first render doesn't disagree with
+  the server-rendered light-theme HTML and trigger a hydration mismatch; the resulting
+  `setState`-in-effect is intentionally exempted from the `react-hooks/set-state-in-effect`
+  lint rule (see the inline comment). Only `Hero`'s SVG rig and the page chrome react to
+  it — the dark "device frame" story sections (`Problem`/`Stations`/`Cta`) stay
+  hardcoded-dark regardless, matching the reference's own scope for its theme CSS.
+- **Intro loader** (`Loader.tsx`): plays once per browser session
+  (`sessionStorage["vernier_lp_loader_seen"]`), reuses the footer's own titleblock fields
+  (`PROJECT`/`SCOPE`/`PIPELINE`/`REV`), staggered row-reveal (`250ms + i*280ms`) via CSS
+  `animation-delay`, holds `1450ms`, then a `0.7s`/`0.5s` transform+opacity leave transition,
+  fully unmounted at `+800ms` after leave starts. Gated on a `show` prop.
+  Mount timing (2026-08-26 fix): whether to play depends on client-only state
+  (`prefers-reduced-motion`, sessionStorage) the server can't see, but deciding it via a
+  `useEffect` (the original approach) runs after hydration *and* after first paint —
+  guaranteeing a frame of the raw landing page unmasked before the loader appeared. Fixed
+  per this fork's own `node_modules/next/dist/docs/01-app/02-guides/
+  preventing-flash-before-hydration.md`: SSR renders the loader visible by default, and a
+  blocking inline `<script>` (`useId()`-scoped, `dangerouslySetInnerHTML`) runs
+  synchronously during HTML *parsing* — before React loads — checking
+  `matchMedia("(prefers-reduced-motion: reduce)")` and the seen-flag, hiding the node
+  (`display:none` + `data-play="0"`) before first paint when it shouldn't play. React's
+  lazy `useState` initializer reads that decision back off `data-play` rather than
+  recomputing it (recomputing would race the script's own `sessionStorage.setItem` and
+  misread the very pageview it just marked seen). Requires `script-src 'unsafe-inline'`
+  in `next.config.ts`'s CSP (already present, no nonce needed).
+- **Reduced motion**: two separate `prefers-reduced-motion` blocks in `globals.css` — a
+  general app-wide one, and a landing-specific one that deliberately excludes
+  `.lp-problem-host` (`Problem`'s scroll-pinned pain-statement animation plays
+  unconditionally, a deliberate product decision — see PLAN.md's 2026-08-08 entries).
+
 ## Features
 
 Everything user-facing, grouped by screen/area. See **Recognition flow** above for how
@@ -308,15 +620,68 @@ vendor/reviewer filter dropdowns, sortable table, row click opens the workspace.
 
 **Workspace** (`Workspace.tsx` + `Vernier.tsx`) — the ballooning canvas:
 - Tool rail: Select (Esc), Pan, Add balloon (B, drag a box over a dimension), Lasso select
-  (rectangle multi-select), Renumber — reading order (R), Measure; Undo (⌘Z).
+  (rectangle multi-select), Renumber — reading order (R), Measure; Undo (⌘Z). Ctrl+drag pans
+  from ANY tool (added 2026-08-18 — the counterpart to ctrl+scroll zoom below; `panFrom()`
+  is checked before every other tool branch in `onSvgDown`, and `balDown`'s select-tool gate
+  lets it bubble the same way every non-select tool's drag already does instead of moving a
+  balloon under the cursor).
 - Canvas view modes: BALLOONS (numbered circle/hexagon + leader line) / BOXES (outline
   only) / RAW OCR (raw text + confidence overlaid); zoom in/out/fit, ctrl+scroll zoom,
-  multi-sheet nav (sample doc).
+  sheet nav driven by the document's real `sheets` count (any document, not just the
+  sample).
 - Find bar: wildcard-capable query, ALL TEXT vs. dimension-only scope, MATCHES ONLY view
   filter, bulk "Balloon N" add for new matches.
 - Recheck: missed (additive — only unballooned matches) and full (redetect from scratch,
   keeps verified + manual balloons, full renumber) — both share the region-exclusion +
-  numbering machinery from the initial pipeline.
+  numbering machinery from the initial pipeline. `missed` also accepts an optional `bbox`
+  (added 2026-08-18, the lasso "Research & Balloon" action below) — scopes recognition to a
+  drawn rectangle instead of the whole sheet. Applied to `parsePairs()`'s OUTPUT pairs, never
+  to the raw lines fed INTO it: the chain-digit recovery pass (`findChainedSingleDigits`,
+  regions.ts) looks up to 150px across the WHOLE line list, so pre-filtering lines to a small
+  bbox would silently break recovery at the box's edges (regression-tested in
+  `pipeline.test.ts`, proving both the safe and unsafe approaches directly).
+  Any mode (except `search`, which already has its own query) also accepts
+  `scope: "all"` (added 2026-08-18, widened to every trigger 2026-08-20) — picks up
+  plain non-grammar text too (`search.ts`'s `allTextLines()`, the no-query counterpart to
+  `matchLines(query, "all")`), narrowed to a `bbox` when one is present (the lasso
+  action) or applied sheet-wide otherwise (the plain "Recheck"/"Re-recognize" toolbar
+  buttons). Was gated to bbox-only at first, on the assumption whole-sheet inclusion
+  would be unwanted noise — corrected on a real report that both plain toolbar buttons
+  ignored an active TEXT selection: the EXTRACT filter's TEXT checkbox is itself the
+  deliberate opt-in, the same signal already trusted for the lasso case, so honoring it
+  everywhere is the correct behavior. The client (`wantTextScope()`, Vernier.tsx) sends
+  `scope` based on whether `TEXT` is currently active in the EXTRACT filter, for all
+  three triggers. Since 2026-08-26 the FIRST extraction honors the same signal too:
+  `POST /api/documents/[id]/extract` accepts `scope`, `runPipeline()` includes
+  `allTextLines()` through the same `ballooningPairs` choke point when it's `"all"`,
+  and `startExtract()` sends `wantTextScope()` — before this, the initial pipeline had
+  no text path at all, so a fresh upload's TXT content only ever appeared after a
+  recheck re-ran recognition over the exact same cached lines (real user report:
+  "texts are recognized only when rechecking after the first analyzing").
+- **`missed` mode's dedup is same-type only** (`isDuplicateOf()`, `pipeline.ts`, fixed
+  2026-08-20) — a fresh candidate within 34px of an existing survivor (or another fresh
+  candidate from the same batch) only counts as "already covered" if it's the SAME
+  grammar type. Was type-blind until this fix: two genuinely different characteristics
+  that happen to sit close together (a chequered-plate schedule stacks a member tag
+  directly above its paired thickness spec, ~27px apart) were silently colliding — the
+  34px radius exists for a real same-type case (the H + 90°-rotated OCR pass reading the
+  same text twice), which was always same-type anyway.
+- **`full` mode's whole-document renumber pass batches its `viewId`/`viewLocalN` update**
+  via the `update_characteristics_fields` RPC (`supabase/migrations/
+  20260802000003_rpc_functions_2.sql`), same one `characteristics/route.ts`'s reorder
+  path already uses — fixed 2026-08-20 after a real timeout: a sequential per-row update
+  loop took ~90s on a real 375-characteristic document, blowing past this route's own
+  `maxDuration = 60`. Batched, the same real run takes ~8.5s. `n` itself still goes
+  through the separate `renumber_characteristics` RPC (collision-safe two-phase update —
+  only `n` has a uniqueness concern); this is the second, independent batched call for
+  the two view-assignment columns.
+- Lasso release no longer commits a selection immediately — it shows a small popup
+  (`Modals.tsx`, positioned off the raw mouseup `clientX/clientY`, deliberately rendered
+  outside `Workspace.tsx`'s zoom-transformed canvas tree since `position:fixed` resolves
+  against the nearest transformed ancestor if nested inside one) offering **Select N**
+  (today's original behavior — existing balloons inside the box) or **Research & Balloon**
+  (the new bbox-scoped recheck above). The lasso rect freezes at its final size instead of
+  clearing while the choice is pending.
 - Right panel: CHARACTERISTICS / MATERIALS tabs (MATERIALS only if a table region was
   detected — clickable BOM cells jump to that part's callout on the drawing); SCOPE
   selector (balloon / table / title region highlight); REORDER mode (diagram-view
@@ -324,11 +689,16 @@ vendor/reviewer filter dropdowns, sortable table, row click opens the workspace.
   confidence sort, compact rows; inline value + tolerance editing; verify-all + export CTA
   once 100% verified.
 
-**Review Queue** (`renderReview`) — every low-confidence characteristic across all
-documents, sorted lowest-confidence-first, with a cropped sheet thumbnail, inline edit,
-verify (V) / fix (↵), and a session "cleared" counter. Edits are captured as `Correction`
-rows (original OCR vs. human fix) — training-data exhaust for a future fine-tune, not
-just a UI convenience.
+**Review Queue** (`renderReview`) — a document picker, not a flattened cross-document
+balloon list: every document with unresolved low-confidence characteristics (real
+per-document counts from `bootstrap.ts`'s `characteristic.groupBy` — same `st:"auto"`+
+`conf<0.95` predicate as `Vernier.tsx`'s `needs(c)`), sorted most-outstanding-first, with a
+thumbnail and a "N need review" badge. Clicking opens the real workspace (`openDocument`)
+to actually resolve them there, in the panel that already has per-characteristic verify/
+edit. J/K/Enter move a keyboard cursor over documents and open the selected one.
+Previously this screen (and the Dashboard's "REVIEW QUEUE" widget, and the rail badge)
+all read `s.chars` — the SINGLE currently-loaded document's characteristics — despite
+claiming to be cross-document; all three now share the one real aggregate.
 
 **Exports** (`renderExports`, `src/lib/export/pdf.ts` + `xlsx.ts`) — four report formats:
 Drawing PDF (`buildBalloonedDrawingPdf`, with or without the balloon layer burned in),
@@ -342,7 +712,10 @@ ballooned sheets auto-attach to their RFQ on export.
 
 **Settings** (`renderSettings`) — light/dark appearance (drawing sheets always stay
 paper-white); numbering scheme (raster scan / per-view / manual); balloon shape+size with
-live preview; general-tolerance defaults table; team roster; masked API key + regenerate.
+live preview; general-tolerance defaults table; team roster. (A masked-API-key section
+was removed 2026-07-25 — it was scaffolding with no backing schema field; the real
+external-partner API key management lives under the admin org/keys surface instead, see
+"External partner API" below.)
 
 **Command palette** (`palItems()`, ⌘K-style fuzzy list) — navigate to any screen, resume
 the current drawing, upload, find-and-balloon, verify all, add balloon at cursor,
@@ -354,6 +727,16 @@ theme, sign out.
 admin), `REVIEWER` and `ADMIN` (both pass `isOps()` — get `/admin`). Unauthenticated page
 hits redirect to `/login?next=<path>`; unauthenticated API hits get 401; non-ops hitting
 `/admin` get 403 (API) / redirected to `/app` (page).
+
+`TeamMember.forcePasswordReset` (defaults `true`) rides in the session JWT itself, so
+`proxy.ts` enforces it with no extra DB call: a flagged session is redirected to
+`/reset-password` (pages) / 403'd (API, except `/api/auth/*`) until
+`POST /api/auth/reset-password` clears it and re-signs the cookie in the same request. No
+demo accounts exist. There is currently no seed script (the old `prisma/seed.ts` was
+removed along with Prisma, see PLAN.md's 2026-08-03 entry) — a fresh `TeamMember` row is
+provisioned directly in the Supabase project (SQL Editor or a one-off script), not via any
+`npm run` command. See `AUTH_SUPABASE_PLAN.md` for the larger org/team-invite + Supabase
+Auth migration this sets up (not yet implemented).
 
 **Admin ops portal** (`/admin`, `AdminPortal.tsx`, ops roles only) — a separate dark
 "operator" UI: JOBS (live extraction queue, polls every 2.5s), MODELS (Locate/Read/Parse
@@ -372,8 +755,11 @@ correction rate, per-document accountability, weekly activation funnel), AUDIT
 | `src/lib/ocr/pipeline.ts` | Extraction orchestration (LOCATE→READ→PARSE→BALLOON) |
 | `src/lib/ocr/parse.ts` | The dimension-callout regex grammar |
 | `src/lib/ocr/regions.ts` / `tables.ts` / `views.ts` | Title/table/view detection + persistence |
+| `src/lib/ocr/titleblock.ts` | Structured label:value field parsing from a detected title region |
 | `src/lib/ocr/search.ts` | Query matching (`fold`, `toSafeRegExp`) |
 | `src/lib/numbering.ts` | Shared reading-order/per-view renumbering |
 | `src/lib/storage.ts` | Local-disk upload/export storage (swap point for S3) |
 | `src/app/api/**` | All server routes — one folder per resource/action |
-| `prisma/schema.prisma` | Data model |
+| `src/lib/supabase/admin.ts` | Server-only privileged Supabase client (service_role) |
+| `src/lib/supabase/database.types.ts` | Hand-written `Database` type for supabase-js |
+| `supabase/migrations/*.sql` | Data model + RPCs + RLS lockdown |

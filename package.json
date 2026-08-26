@@ -2,30 +2,30 @@
   "name": "vernier-web",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && next build",
+    "build": "next build",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "db:push": "prisma db push",
-    "db:seed": "tsx prisma/seed.ts",
-    "postinstall": "prisma generate"
-  },
-  "prisma": {
-    "seed": "tsx prisma/seed.ts"
+    "test": "vitest run"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.100",
-    "@prisma/client": "^6.19.3",
+    "@supabase/ssr": "^0.12.4",
+    "@supabase/supabase-js": "^2.111.0",
     "@techstark/opencv-js": "^5.0.0-release.1",
     "bcryptjs": "^3.0.3",
     "exceljs": "^4.4.0",
     "framer-motion": "^12.42.2",
     "jose": "^6.2.3",
     "next": "16.2.10",
+    "onnxruntime-node": "^1.27.0",
     "pdf-lib": "^1.17.1",
+    "ppu-paddle-ocr": "^6.4.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
     "sharp": "^0.35.3",
@@ -42,7 +42,6 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.10",
-    "prisma": "^6.19.3",
     "tailwindcss": "^4",
     "tsx": "^4.23.0",
     "typescript": "^5",

@@ -1,7 +1,6 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -19,12 +18,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!parsed.success) return NextResponse.json({ error: "invalid action" }, { status: 400 });
   const body = parsed.data;
   const actor = body.actor || "R. Sharma";
-  const m = await prisma.modelVersion.findUnique({ where: { id } });
+  const { data: m } = await supabaseAdmin.from("ModelVersion").select("*").eq("id", id).maybeSingle();
   if (!m) return NextResponse.json({ error: "not found" }, { status: 404 });
 
   if (body.action === "rollback") {
-    const upd = await prisma.modelVersion.update({ where: { id }, data: { rollout: 0, status: "eval" } });
-    await prisma.auditEvent.create({ data: { actor, action: "MODEL_ROLLBACK", target: `${m.name} · ${m.version}`, detail: `${m.rollout}% → 0% (eval)` } });
+    const { data: upd, error } = await supabaseAdmin.from("ModelVersion").update({ rollout: 0, status: "eval" }).eq("id", id).select().single();
+    if (error) throw error;
+    await supabaseAdmin.from("AuditEvent").insert({ actor, action: "MODEL_ROLLBACK", target: `${m.name} · ${m.version}`, detail: `${m.rollout}% → 0% (eval)` });
     return NextResponse.json(upd);
   }
 
@@ -37,8 +37,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       );
     }
     const status = target >= 100 ? "prod" : target > 0 ? "staged" : "eval";
-    const upd = await prisma.modelVersion.update({ where: { id }, data: { rollout: target, status } });
-    await prisma.auditEvent.create({ data: { actor, action: "MODEL_PROMOTE", target: `${m.name} · ${m.version}`, detail: `rollout ${m.rollout}% → ${target}% (${status})` } });
+    const { data: upd, error } = await supabaseAdmin.from("ModelVersion").update({ rollout: target, status }).eq("id", id).select().single();
+    if (error) throw error;
+    await supabaseAdmin.from("AuditEvent").insert({ actor, action: "MODEL_PROMOTE", target: `${m.name} · ${m.version}`, detail: `rollout ${m.rollout}% → ${target}% (${status})` });
     return NextResponse.json(upd);
   }
 

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getStripe, requireWebhookSecret } from "@/lib/stripe";
-import { grantCredits } from "@/lib/credits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,21 +33,26 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "checkout session missing required metadata" }, { status: 400 });
   }
 
-  const pack = await prisma.creditPack.findUnique({ where: { id: creditPackId } });
+  const { data: pack } = await supabaseAdmin.from("CreditPack").select("*").eq("id", creditPackId).maybeSingle();
   if (!pack) return NextResponse.json({ error: "unknown credit pack" }, { status: 400 });
 
-  try {
-    await prisma.$transaction(async (tx) => {
-      // StripeEvent.id is Stripe's own event id — a replayed delivery hits a
-      // unique-constraint violation here instead of double-crediting the org.
-      await tx.stripeEvent.create({ data: { id: event.id, type: event.type } });
-      await grantCredits(organizationId, env, pack.credits, { reason: `stripe checkout ${session.id}`, actor: "stripe" }, tx);
-    });
-  } catch (e) {
-    const isReplay = typeof e === "object" && e !== null && "code" in e && (e as { code?: string }).code === "P2002";
-    if (!isReplay) throw e;
-    // Already processed this exact event — return 200 so Stripe stops retrying.
-  }
+  // record_stripe_event_and_grant (supabase/migrations/20260802000001_rpc_functions.sql)
+  // atomically inserts the StripeEvent row (Stripe's own event id, so a
+  // replayed delivery hits a unique-constraint violation inside the function
+  // instead of double-crediting the org) and grants the credits — replacing
+  // the Prisma $transaction of stripeEvent.create + grantCredits.
+  const { data: applied, error } = await supabaseAdmin.rpc("record_stripe_event_and_grant", {
+    p_event_id: event.id,
+    p_event_type: event.type,
+    p_organization_id: organizationId,
+    p_env: env,
+    p_amount: pack.credits,
+    p_reason: `stripe checkout ${session.id}`,
+  });
+  if (error) throw error;
+  // applied === false means this event_id was already processed (replay);
+  // either way we return 200 so Stripe stops retrying.
+  void applied;
 
   return NextResponse.json({ received: true });
 }

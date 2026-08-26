@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { authenticateExternal } from "@/lib/external-auth";
 import { getStripe } from "@/lib/stripe";
 
@@ -18,7 +18,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
   const { org, env } = auth.ctx;
 
-  const pack = await prisma.creditPack.findUnique({ where: { id } });
+  const { data: pack } = await supabaseAdmin.from("CreditPack").select("*").eq("id", id).maybeSingle();
   if (!pack || !pack.active || !pack.stripePriceId) return NextResponse.json({ error: "no such credit pack" }, { status: 404 });
 
   const parsed = CheckoutBody.safeParse(await req.json().catch(() => ({})));

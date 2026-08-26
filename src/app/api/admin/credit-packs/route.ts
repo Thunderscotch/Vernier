@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireAdminSession } from "@/lib/auth";
 import { getStripe } from "@/lib/stripe";
 
@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const session = await requireAdminSession(req);
   if (!session) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-  const packs = await prisma.creditPack.findMany({ orderBy: { createdAt: "asc" } });
+  const { data: packs, error } = await supabaseAdmin.from("CreditPack").select("*").order("createdAt", { ascending: true });
+  if (error) throw error;
   return NextResponse.json(packs);
 }
 
@@ -45,9 +46,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "stripe error: " + String(e).slice(0, 200) }, { status: 502 });
   }
 
-  const pack = await prisma.creditPack.create({
-    data: { name: body.name, credits: body.credits, priceCents: body.priceCents, currency: body.currency, stripeProductId, stripePriceId },
-  });
-  await prisma.auditEvent.create({ data: { actor: session.name, action: "CREDIT_PACK_CREATE", target: pack.name, detail: `${pack.credits} credits · ${(pack.priceCents / 100).toFixed(2)} ${pack.currency}` } });
+  const { data: pack, error } = await supabaseAdmin
+    .from("CreditPack")
+    .insert({ name: body.name, credits: body.credits, priceCents: body.priceCents, currency: body.currency, stripeProductId, stripePriceId })
+    .select()
+    .single();
+  if (error) throw error;
+  await supabaseAdmin
+    .from("AuditEvent")
+    .insert({ actor: session.name, action: "CREDIT_PACK_CREATE", target: pack.name, detail: `${pack.credits} credits · ${(pack.priceCents / 100).toFixed(2)} ${pack.currency}` });
   return NextResponse.json(pack);
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { peekOcrLines, getOcrLines } from "@/lib/ocr/cache";
 
 export const dynamic = "force-dynamic";
@@ -17,9 +17,9 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const page = Math.max(1, parseInt(new URL(req.url).searchParams.get("page") || "1", 10) || 1);
-  const doc = await prisma.document.findUnique({ where: { id } });
+  const { data: doc } = await supabaseAdmin.from("Document").select("*").eq("id", id).maybeSingle();
   if (!doc?.imagePath) return NextResponse.json({ error: "no image to search" }, { status: 400 });
-  const docPage = await prisma.documentPage.findUnique({ where: { documentId_page: { documentId: id, page } } });
+  const { data: docPage } = await supabaseAdmin.from("DocumentPage").select("*").eq("documentId", id).eq("page", page).maybeSingle();
   const imagePath = docPage?.imagePath ?? (page === 1 ? doc.imagePath : null);
   if (!imagePath) return NextResponse.json({ error: "no image for that sheet" }, { status: 400 });
 
@@ -28,27 +28,34 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   // Reuse an in-flight warm job for this SHEET rather than starting another —
   // switching sheets while one is already warming must not spawn a second
-  // Tesseract run for the same page.
+  // OCR run for the same page.
   const jobTag = `SEARCH:${doc.drgNo}:p${page}`;
-  const running = await prisma.job.findFirst({
-    where: { documentId: doc.id, status: "running", doc: jobTag },
-    orderBy: { createdAt: "desc" },
-  });
+  const { data: running } = await supabaseAdmin
+    .from("Job")
+    .select("*")
+    .eq("documentId", doc.id)
+    .eq("status", "running")
+    .eq("doc", jobTag)
+    .order("createdAt", { ascending: false })
+    .limit(1)
+    .maybeSingle();
   if (running) return NextResponse.json({ ready: false, jobId: running.id }, { status: 202 });
 
-  const job = await prisma.job.create({
-    data: { documentId: doc.id, doc: jobTag, vendor: doc.vendor, stage: 1, pct: 20, status: "running" },
-  });
+  const { data: job, error: jobError } = await supabaseAdmin
+    .from("Job")
+    .insert({ documentId: doc.id, doc: jobTag, vendor: doc.vendor, stage: 1, pct: 20, status: "running" })
+    .select()
+    .single();
+  if (jobError || !job) return NextResponse.json({ error: "could not start search warm-up" }, { status: 500 });
 
   // Detached: the response returns now; the client polls the job.
   void (async () => {
     try {
       await getOcrLines(doc.id, imagePath, page);
-      await prisma.job.update({ where: { id: job.id }, data: { stage: 3, pct: 100, status: "done" } });
+      const { error } = await supabaseAdmin.from("Job").update({ stage: 3, pct: 100, status: "done" }).eq("id", job.id);
+      if (error) throw error;
     } catch (e) {
-      await prisma.job
-        .update({ where: { id: job.id }, data: { status: "failed", error: String(e).slice(0, 200) } })
-        .catch(() => {});
+      await supabaseAdmin.from("Job").update({ status: "failed", error: String(e).slice(0, 200) }).eq("id", job.id);
     }
   })();
 

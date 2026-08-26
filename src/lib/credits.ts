@@ -1,5 +1,4 @@
-import { Prisma, type PrismaClient } from "@prisma/client";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 
 // Hold-then-settle credit ledger. runPipeline is fired detached (never
 // awaited) at every call site, so a naive "check balance, debit later" is
@@ -11,7 +10,7 @@ import { prisma } from "@/lib/db";
 const DEFAULT_CREDITS_PER_PAGE = 1;
 
 export async function creditsForPages(pages: number): Promise<number> {
-  const row = await prisma.setting.findUnique({ where: { key: "credits_per_page" } });
+  const { data: row } = await supabaseAdmin.from("Setting").select("*").eq("key", "credits_per_page").maybeSingle();
   const perPage = row ? Number(row.value) || DEFAULT_CREDITS_PER_PAGE : DEFAULT_CREDITS_PER_PAGE;
   return Math.max(1, Math.ceil(pages * perPage));
 }
@@ -46,10 +45,15 @@ export function applyLedger(state: LedgerState, kind: LedgerKind, amount: number
   }
 }
 
-type Db = PrismaClient | Prisma.TransactionClient;
-
 export type HoldResult = { ok: true; amount: number } | { ok: false; error: string; available: number; required: number };
 
+/**
+ * Reserves credits atomically at submit time via the hold_credits RPC
+ * (supabase/migrations/20260802000001_rpc_functions.sql) — PostgREST can't
+ * express "read the balance, check it, then conditionally update + insert"
+ * in one round trip, so that logic lives in real plpgsql, verified directly
+ * against the live Supabase project.
+ */
 export async function holdCredits(params: {
   organizationId: string;
   env: string;
@@ -59,24 +63,20 @@ export async function holdCredits(params: {
   pages: number;
 }): Promise<HoldResult> {
   const amount = await creditsForPages(params.pages);
-  return prisma.$transaction(async (tx) => {
-    const balance = await tx.creditBalance.upsert({
-      where: { organizationId_env: { organizationId: params.organizationId, env: params.env } },
-      update: {},
-      create: { organizationId: params.organizationId, env: params.env },
-    });
-    const next = applyLedger(balance, "HOLD", amount);
-    if (!next) return { ok: false as const, error: "insufficient credits", available: balance.available, required: amount };
-    await tx.creditBalance.update({ where: { id: balance.id }, data: { available: next.available, reserved: next.reserved } });
-    await tx.creditTransaction.create({
-      data: {
-        organizationId: params.organizationId, env: params.env, kind: "HOLD", amount,
-        balanceAfter: next.available, reservedAfter: next.reserved,
-        jobId: params.jobId, documentId: params.documentId, apiKeyId: params.apiKeyId, actor: "system",
-      },
-    });
-    return { ok: true as const, amount };
-  });
+  const { data, error } = await supabaseAdmin
+    .rpc("hold_credits", {
+      p_organization_id: params.organizationId,
+      p_env: params.env,
+      p_job_id: params.jobId,
+      p_document_id: params.documentId,
+      p_api_key_id: params.apiKeyId,
+      p_amount: amount,
+    })
+    .single();
+  if (error) throw error;
+  const row = data as { ok: boolean; available: number; required: number };
+  if (!row.ok) return { ok: false, error: "insufficient credits", available: row.available, required: row.required };
+  return { ok: true, amount };
 }
 
 /**
@@ -86,73 +86,29 @@ export async function holdCredits(params: {
  * compute ran, so it is refunded, not charged). A no-op for a still-running
  * job, or a job with no HOLD at all (an internal-team run, never billed).
  *
- * Safe to call more than once for the same job — @@unique([jobId, kind]) on
- * CreditTransaction turns a repeat call into a caught P2002, which is exactly
- * the idempotent no-op needed since both the pipeline's completion callback
- * and the status-poll route call this.
+ * settle_job (supabase/migrations/20260802000001_rpc_functions.sql) is
+ * idempotent internally — it checks for an existing DEBIT/RELEASE row before
+ * doing anything — so this is safe to call more than once for the same job,
+ * exactly what's needed since both the pipeline's completion callback AND
+ * every status poll call this.
  */
 export async function settleJob(jobId: string): Promise<void> {
-  const job = await prisma.job.findUnique({ where: { id: jobId } });
-  if (!job || job.status === "running") return;
-
-  const hold = await prisma.creditTransaction.findFirst({ where: { jobId, kind: "HOLD" } });
-  if (!hold) return;
-
-  // Idempotency check up front, not just via the unique-constraint catch
-  // below: settleJob is called from BOTH the pipeline's completion callback
-  // AND every status poll, so the ordinary (non-racy) case is a job getting
-  // settled once and then polled several more times — by then `reserved` is
-  // already zeroed, so recomputing the transition would spuriously look like
-  // an inconsistency. The catch below remains as defense for the genuine
-  // tight-race case (two concurrent callers both pass this check before
-  // either commits).
-  const already = await prisma.creditTransaction.findFirst({ where: { jobId, kind: { in: ["DEBIT", "RELEASE"] } } });
-  if (already) return;
-
-  const doc = job.documentId ? await prisma.document.findUnique({ where: { id: job.documentId } }) : null;
-  const succeeded = job.status === "done" && !!doc && doc.charCount > 0;
-  const kind: "DEBIT" | "RELEASE" = succeeded ? "DEBIT" : "RELEASE";
-  const reason = kind === "RELEASE" ? (job.status === "failed" ? "extraction failed" : "zero callouts found") : undefined;
-
-  try {
-    await prisma.$transaction(async (tx) => {
-      const balance = await tx.creditBalance.findUniqueOrThrow({ where: { organizationId_env: { organizationId: hold.organizationId, env: hold.env } } });
-      const next = applyLedger(balance, kind, hold.amount);
-      if (!next) throw new Error("credit ledger inconsistent: HOLD amount exceeds reserved balance");
-      await tx.creditBalance.update({ where: { id: balance.id }, data: { available: next.available, reserved: next.reserved, lifetimeSpent: next.lifetimeSpent } });
-      await tx.creditTransaction.create({
-        data: {
-          organizationId: hold.organizationId, env: hold.env, kind, amount: hold.amount,
-          balanceAfter: next.available, reservedAfter: next.reserved,
-          jobId, documentId: job.documentId, apiKeyId: hold.apiKeyId, actor: "system", reason,
-        },
-      });
-    });
-  } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return; // already settled
-    throw e;
-  }
+  const { error } = await supabaseAdmin.rpc("settle_job", { p_job_id: jobId });
+  if (error) throw error;
 }
 
 /** Manual credit grant (admin console, or the Stripe webhook after a paid checkout). */
-export async function grantCredits(
-  organizationId: string,
-  env: string,
-  amount: number,
-  opts: { reason?: string; actor: string },
-  db: Db = prisma,
-): Promise<void> {
-  const balance = await db.creditBalance.upsert({
-    where: { organizationId_env: { organizationId, env } },
-    update: {},
-    create: { organizationId, env },
-  });
-  const next = applyLedger(balance, "GRANT", amount);
-  if (!next) throw new Error("invalid grant amount");
-  await db.creditBalance.update({ where: { id: balance.id }, data: { available: next.available, lifetimeGranted: next.lifetimeGranted } });
-  await db.creditTransaction.create({
-    data: { organizationId, env, kind: "GRANT", amount, balanceAfter: next.available, reservedAfter: balance.reserved, reason: opts.reason, actor: opts.actor },
-  });
+export async function grantCredits(organizationId: string, env: string, amount: number, opts: { reason?: string; actor: string }): Promise<void> {
+  const { error } = await supabaseAdmin
+    .rpc("grant_credits", {
+      p_organization_id: organizationId,
+      p_env: env,
+      p_amount: amount,
+      p_reason: opts.reason ?? null,
+      p_actor: opts.actor,
+    })
+    .single();
+  if (error) throw error;
 }
 
 /**
@@ -162,10 +118,11 @@ export async function grantCredits(
  * this only ever resolves jobs that actually finished or failed.
  */
 export async function sweepStaleHolds(organizationId: string): Promise<void> {
-  const holds = await prisma.creditTransaction.findMany({ where: { organizationId, kind: "HOLD" }, select: { jobId: true } });
-  for (const h of holds) {
+  const { data: holds, error } = await supabaseAdmin.from("CreditTransaction").select("jobId").eq("organizationId", organizationId).eq("kind", "HOLD");
+  if (error) throw error;
+  for (const h of holds ?? []) {
     if (!h.jobId) continue;
-    const settled = await prisma.creditTransaction.findFirst({ where: { jobId: h.jobId, kind: { in: ["DEBIT", "RELEASE"] } } });
+    const { data: settled } = await supabaseAdmin.from("CreditTransaction").select("id").eq("jobId", h.jobId).in("kind", ["DEBIT", "RELEASE"]).maybeSingle();
     if (!settled) await settleJob(h.jobId).catch(() => {});
   }
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { verifySession, COOKIE } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +12,7 @@ export async function POST(req: NextRequest) {
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: "invalid event" }, { status: 400 });
   const session = await verifySession(req.cookies.get(COOKIE)?.value);
-  await prisma.analyticsEvent.create({ data: { type: parsed.data.type, meta: parsed.data.meta ?? null, userInitials: session?.initials ?? null } });
+  const { error } = await supabaseAdmin.from("AnalyticsEvent").insert({ type: parsed.data.type, meta: parsed.data.meta ?? null, userInitials: session?.initials ?? null });
+  if (error) throw error;
   return NextResponse.json({ ok: true });
 }

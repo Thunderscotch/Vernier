@@ -32,6 +32,10 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# ...except the template — it has no real secrets and needs to ship via git
+# so a fresh clone actually has it, instead of relying on someone hand-copying
+# it out of band.
+!.env.example
 
 # vercel
 .vercel
@@ -44,10 +48,10 @@ next-env.d.ts
 # vernier local data
 /uploads
 /exports
-/prisma/*.db
-/prisma/*.db-journal
 
-# downloaded OCR model (tesseract fetches on first run)
+# Both OCR engines are live (admin-toggleable, src/lib/ocr/ocr.ts). PaddleOCR
+# caches to ~/.cache/ppu-paddle-ocr (outside the repo, nothing to ignore here).
+# Tesseract still caches its language model at the repo root on first run.
 /eng.traineddata
 
 # agent tooling state

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { readFileBuf } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -14,9 +14,9 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const page = Math.max(1, parseInt(new URL(req.url).searchParams.get("page") || "1", 10) || 1);
-  const doc = await prisma.document.findUnique({ where: { id } });
+  const { data: doc } = await supabaseAdmin.from("Document").select("*").eq("id", id).maybeSingle();
   if (!doc) return NextResponse.json({ error: "no image" }, { status: 404 });
-  const docPage = await prisma.documentPage.findUnique({ where: { documentId_page: { documentId: id, page } } });
+  const { data: docPage } = await supabaseAdmin.from("DocumentPage").select("*").eq("documentId", id).eq("page", page).maybeSingle();
   const imagePath = docPage?.imagePath ?? (page === 1 ? doc.imagePath : null);
   if (!imagePath) return NextResponse.json({ error: "no image" }, { status: 404 });
   try {

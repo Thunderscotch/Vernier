@@ -12,8 +12,29 @@ const toolBtns: { key: string; title: string; sw: number; extra: string; icon: s
   { key: "measure", title: "Measure", sw: 1.4, extra: "stroke-linejoin:round", icon: '<path d="M3,12.6 L12.6,3 L15,5.4 L5.4,15 Z"></path><path d="M6.1,12 l1.1,1.1 M8.5,9.6 l1.1,1.1 M10.9,7.2 l1.1,1.1"></path>' },
 ];
 
+// Display labels for titleblock.ts's TitleFields keys, in the title region
+// panel below.
+const TITLE_FIELD_LABEL: Record<string, string> = {
+  client: "CLIENT",
+  licensor: "LICENSOR",
+  project: "PROJECT",
+  title: "TITLE",
+  projectNo: "PROJECT NO.",
+  drawingNo: "DRAWING NO.",
+  scale: "SCALE",
+  sheet: "SHEET",
+  rev: "REV",
+};
+
 export function renderWorkspace(v: any) {
   // The workspace only shows a drawing once one is selected from Documents.
+  if (!v.hasDoc && v.docLoading) {
+    return (
+      <div className="vn-screen" style={sx("flex:1;min-width:0;display:flex;align-items:center;justify-content:center;background:var(--surface)")}>
+        <div className="vn-spinner" />
+      </div>
+    );
+  }
   if (!v.hasDoc) {
     return (
       <div className="vn-screen" style={sx("flex:1;min-width:0;display:flex;align-items:center;justify-content:center;background:var(--surface);padding:24px")}>
@@ -149,11 +170,19 @@ export function renderWorkspace(v: any) {
             <div style={{ width: v.cw, height: v.ch, position: "relative" }}>
               <div style={{ position: "absolute", left: "40px", top: "40px", width: `${v.docW}px`, height: `${v.docH}px`, transform: v.zoomT, transformOrigin: "0 0", background: "#FFFFFF", boxShadow: "0 0 0 1px #D6DCE1,0 4px 18px rgba(16,22,27,0.10)" }}>
                 <svg ref={v.svgRef} viewBox={`0 0 ${v.docW} ${v.docH}`} width={v.docW} height={v.docH} style={{ display: "block", cursor: v.canvasCursor }} onMouseDown={v.onSvgDown}>
-                  {v.canvasImageUrl && <image href={v.canvasImageUrl} x={0} y={0} width={v.docW} height={v.docH} preserveAspectRatio="none" />}
+                  {v.canvasImageUrl && <image href={v.canvasImageUrl} x={0} y={0} width={v.docW} height={v.docH} preserveAspectRatio="none" onLoad={v.onImageLoad} onError={v.onImageError} />}
                   {v.sheet1Show && <use href="#sheet-1" />}
                   {v.sheet2Show && <use href="#sheet-2" />}
                   {v.overlay}
                 </svg>
+                {/* The drawing image loads over the network (a real PNG, can be
+                    several MB) — without this, the canvas is a blank white
+                    rect until it pops in, reading as broken rather than loading. */}
+                {v.imgLoading && (
+                  <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", background: "#FFFFFF" }}>
+                    <div className="vn-spinner" />
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -243,6 +272,23 @@ export function renderWorkspace(v: any) {
               REORDER
             </E>
           </div>
+
+          {/* "Choose what to extract" — multi-select category filter over the
+              canvas + panel (both, and both only, never a static export —
+              see buildOverlay's own comment on why a view preference must
+              never silently shrink what's actually delivered). All four
+              checked = no filter, the default. */}
+          {!v.reorderMode && v.panelTab === "chars" && v.regionScope === "balloon" && (
+            <div style={sx("display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:8px 12px 0 14px")}>
+              <span style={sx("font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3)")}>EXTRACT</span>
+              {v.extractCategories.map((cat: string) => (
+                <label key={cat} style={sx("display:flex;align-items:center;gap:4px;cursor:pointer;font:600 10px 'IBM Plex Mono',monospace;color:var(--ink2);letter-spacing:0.3px")}>
+                  <input type="checkbox" checked={v.extractCatOn[cat]} onChange={() => v.toggleExtractCat(cat)} style={{ accentColor: "#2456A6" }} />
+                  {cat}
+                </label>
+              ))}
+            </div>
+          )}
 
           {v.reorderMode && (
             <div style={sx("display:flex;align-items:center;gap:6px;padding:8px 12px 0 14px")}>
@@ -372,9 +418,31 @@ export function renderWorkspace(v: any) {
             <div style={sx("flex:1;min-height:0;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px")} aria-live="polite">
               {v.titleWarming && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>READING THE SHEET…</div>}
               {!v.titleWarming && !v.titleLines.length && <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>NO TITLE BLOCK DETECTED ON THIS SHEET</div>}
-              {v.titleLines.map((t: string, i: number) => (
-                <div key={i} style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink);padding:6px 9px;border:1px solid var(--hairline);border-radius:5px;background:var(--wash-soft)")}>{t}</div>
-              ))}
+              {!!v.titleFieldEntries.length && (
+                <div style={sx("display:flex;flex-direction:column;gap:1px;border:1px solid var(--hairline);border-radius:5px;overflow:hidden")}>
+                  {v.titleFieldEntries.map(([key, value]: [string, string]) => (
+                    <div key={key} style={sx("display:grid;grid-template-columns:104px 1fr;gap:8px;padding:7px 9px;background:var(--wash-soft)")}>
+                      <span style={sx("font:600 10px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.04em")}>{TITLE_FIELD_LABEL[key] || key.toUpperCase()}</span>
+                      <span style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink)")}>{value}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {(!!v.titleFields.drawingNo || !!v.titleFields.title || !!v.titleFields.rev) && (
+                <E as="button" onClick={v.applyTitleFields} title="Write drawing no. / title / revision onto this document" s="align-self:flex-start;border:none;border-radius:6px;cursor:pointer;font:600 11px 'Instrument Sans',sans-serif;padding:7px 13px" f="outline:2px solid var(--blue);outline-offset:1px" style={{ background: "#F25C05", color: "#FFFFFF" }}>
+                  APPLY TO DOCUMENT
+                </E>
+              )}
+              {!!v.titleLines.length && (
+                <details style={sx("margin-top:4px")}>
+                  <summary style={sx("font:600 10px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.06em;cursor:pointer")}>RAW OCR ({v.titleLines.length})</summary>
+                  <div style={sx("display:flex;flex-direction:column;gap:6px;margin-top:6px")}>
+                    {v.titleLines.map((t: string, i: number) => (
+                      <div key={i} style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--ink);padding:6px 9px;border:1px solid var(--hairline);border-radius:5px;background:var(--wash-soft)")}>{t}</div>
+                    ))}
+                  </div>
+                </details>
+              )}
             </div>
           ) : (
             <>

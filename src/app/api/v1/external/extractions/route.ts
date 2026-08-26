@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { authenticateExternal } from "@/lib/external-auth";
 import { saveUpload } from "@/lib/storage";
 import { runPipeline } from "@/lib/ocr/pipeline";
@@ -46,22 +46,35 @@ export async function POST(req: NextRequest) {
   const base = (file.name.replace(/\.[^.]+$/, "").replace(/[^\w-]/g, "-").toUpperCase().slice(0, 24) || "DRAWING");
   let drgNo = base;
   let i = 1;
-  while (await prisma.document.findUnique({ where: { drgNo } })) drgNo = `${base}-${i++}`;
+  for (;;) {
+    const { data: existing } = await supabaseAdmin.from("Document").select("id").eq("drgNo", drgNo).maybeSingle();
+    if (!existing) break;
+    drgNo = `${base}-${i++}`;
+  }
 
-  const doc = await prisma.document.create({
-    data: {
+  const { data: doc, error: docError } = await supabaseAdmin
+    .from("Document")
+    .insert({
       drgNo, title: file.name, vendor: org.name, sheets: pages.length || 1,
-      status: "proc", statusText: "PROCESSING", updatedLabel: "now", live: false,
+      status: "proc", statusText: "PROCESSING", live: false,
       fileMime: file.type || null, srcPath: filePath,
       organizationId: org.id, sourceApiKeyId: key.id,
-    },
-  });
-  const job = await prisma.job.create({ data: { documentId: doc.id, doc: doc.drgNo, vendor: org.name, stage: 0, pct: 0, status: "running" } });
+    })
+    .select()
+    .single();
+  if (docError) throw docError;
+
+  const { data: job, error: jobError } = await supabaseAdmin
+    .from("Job")
+    .insert({ documentId: doc.id, doc: doc.drgNo, vendor: org.name, stage: 0, pct: 0, status: "running" })
+    .select()
+    .single();
+  if (jobError) throw jobError;
 
   const hold = await holdCredits({ organizationId: org.id, env, jobId: job.id, documentId: doc.id, apiKeyId: key.id, pages: pages.length || 1 });
   if (!hold.ok) {
-    await prisma.job.update({ where: { id: job.id }, data: { status: "failed", error: "insufficient credits" } });
-    await prisma.document.update({ where: { id: doc.id }, data: { status: "fail", statusText: "INSUFFICIENT CREDITS" } });
+    await supabaseAdmin.from("Job").update({ status: "failed", error: "insufficient credits" }).eq("id", job.id);
+    await supabaseAdmin.from("Document").update({ status: "fail", statusText: "INSUFFICIENT CREDITS" }).eq("id", doc.id);
     return NextResponse.json({ error: hold.error, code: "INSUFFICIENT_CREDITS", available: hold.available, required: hold.required, jobId: job.id, documentId: doc.id }, { status: 402 });
   }
 

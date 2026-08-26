@@ -3,29 +3,26 @@ import React from "react";
 import { sx } from "@/lib/ui";
 import { VernierMark } from "@/components/Logo";
 
-const DEMO = [
-  { name: "Ananya Iyer", role: "QC ENGINEER", email: "ananya@vernier.dev" },
-  { name: "Mihir Kulkarni", role: "REVIEWER", email: "mihir@vernier.dev" },
-  { name: "Rohan Sharma", role: "ADMIN", email: "rohan@vernier.dev" },
-];
-
 export default function LoginPage() {
   const [email, setEmail] = React.useState("");
-  const [password, setPassword] = React.useState("vernier1234");
+  const [password, setPassword] = React.useState("");
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
-  async function submit(e?: React.FormEvent, creds?: { email: string; password: string }) {
+  async function submit(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    const body = creds || { email, password };
     setBusy(true);
     setError("");
     try {
-      const res = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const res = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "sign in failed");
         setBusy(false);
+        return;
+      }
+      if (data.forcePasswordReset) {
+        window.location.href = "/reset-password";
         return;
       }
       const next = new URLSearchParams(window.location.search).get("next") || "/app";
@@ -64,18 +61,8 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div style={{ marginTop: 22, paddingTop: 16, borderTop: "1px solid var(--hairline)" }}>
-          <div style={sx("font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3);margin-bottom:9px")}>DEMO — SIGN IN AS</div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {DEMO.map((d) => (
-              <button key={d.email} type="button" onClick={() => { setEmail(d.email); submit(undefined, { email: d.email, password: "vernier1234" }); }}
-                style={{ display: "flex", alignItems: "center", gap: 10, border: "1px solid var(--alloy)", background: "var(--surface)", borderRadius: 7, padding: "8px 11px", cursor: "pointer", textAlign: "left" }}>
-                <span style={{ font: "600 12px 'Instrument Sans',sans-serif", color: "var(--ink)" }}>{d.name}</span>
-                <span style={{ marginLeft: "auto", font: "600 8.5px 'IBM Plex Mono',monospace", color: "var(--ink2)", background: "var(--wash)", padding: "2px 7px", borderRadius: 9 }}>{d.role}</span>
-              </button>
-            ))}
-          </div>
-          <div style={sx("font:400 10px 'IBM Plex Mono',monospace;color:var(--ink4);margin-top:10px")}>demo password · vernier1234</div>
+        <div style={{ marginTop: 18, textAlign: "center" }}>
+          <a href="/signup" style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3);text-decoration:none")}>Customer? Sign up / sign in →</a>
         </div>
       </div>
     </main>

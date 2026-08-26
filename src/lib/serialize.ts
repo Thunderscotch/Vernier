@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Map Prisma rows back into the exact shapes the platform client already expects.
+import { formatStamp } from "@/lib/dates";
 
 function omitNull<T extends Record<string, any>>(o: T): T {
   const out: any = {};
@@ -46,8 +47,20 @@ export function docToClient(d: any) {
     st: d.status,
     stTxt: d.statusText,
     rev: d.reviewer ?? "—",
-    up: d.updatedLabel ?? "",
+    // Real bug found 2026-08-20: `updatedLabel` (a static text column) was
+    // stamped "now" once at upload and then NEVER touched again by any
+    // mutation (recheck, verify, edit a characteristic) — every document
+    // showed "now" forever. `updatedAt` is a real timestamptz, trigger-
+    // maintained on ANY row update (set_updated_at, every migration table
+    // has it) — computing the label from that at read time is one choke
+    // point instead of remembering to re-stamp N write sites, which is
+    // exactly how the static column went stale in the first place.
+    up: d.updatedAt ? formatStamp(new Date(d.updatedAt)) : "",
     live: d.live,
+    hasImage: !!d.imagePath,
+    // Low-confidence characteristic count for THIS doc — callers attach this
+    // (bootstrap.ts merges a groupBy result in) since it isn't a plain column.
+    needsReview: d.needsReview ?? 0,
   };
 }
 

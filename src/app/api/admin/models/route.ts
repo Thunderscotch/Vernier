@@ -1,9 +1,14 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const models = await prisma.modelVersion.findMany({ orderBy: [{ stage: "asc" }, { createdAt: "desc" }] });
+  const { data: models, error } = await supabaseAdmin
+    .from("ModelVersion")
+    .select("*")
+    .order("stage", { ascending: true })
+    .order("createdAt", { ascending: false });
+  if (error) throw error;
   return NextResponse.json(models);
 }

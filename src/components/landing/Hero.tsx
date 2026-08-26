@@ -9,6 +9,7 @@ import { useMotionValueEvent, useReducedMotion, useScroll } from "framer-motion"
 // original DCLogic engine (buildHeroStage / updateHero) 1:1.
 
 const INK = "#10161B";
+const CORNERS = ["tl", "tr", "bl", "br"] as const;
 const T = -55; // top-plane y offset
 const BH = 66; // boss height (px)
 const BOSS = { x: 0, y: 137.5 + T };
@@ -118,11 +119,19 @@ export default function Hero() {
   return (
     <div ref={hostRef} className="lp-pin-host" style={{ height: reduce ? "auto" : "320vh" }}>
       <div className="lp-hero-stage">
+        <div className="lp-hero-frame" aria-hidden="true" />
+        {CORNERS.map((c) => (
+          <svg key={c} className={`lp-hero-regmark lp-hero-regmark-${c}`} width="17" height="17" viewBox="0 0 17 17" aria-hidden="true">
+            <path d="M8.5,0V17M0,8.5H17" stroke="currentColor" strokeWidth={1} opacity={0.4} />
+          </svg>
+        ))}
+        <div className="lp-hero-scrollhint" aria-hidden="true">SCROLL &middot; SHEET 1 OF 6</div>
         <div className="lp-wrap lp-hero-grid">
           <div>
             <div className="lp-eyebrow">OCR &amp; Ballooning for QC</div>
             <h1 className="lp-h1">
-              From a vendor drawing to a verified inspection sheet — in under 10 minutes.
+              <span>From a vendor drawing to a verified inspection sheet</span>{" "}
+              <span className="lp-h1-dim">&mdash; in under 10 minutes.</span>
             </h1>
             <p className="lp-sub">
               Vernier reads the dimensions off an engineering drawing, balloons them automatically,

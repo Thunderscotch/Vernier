@@ -150,6 +150,22 @@ input::placeholder {
   }
 }
 
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Canvas-image loading spinner (Workspace) — a plain CSS ring, no SVG/asset. */
+.vn-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 3px solid var(--alloy2);
+  border-top-color: var(--ink2);
+  animation: spin 0.8s linear infinite;
+}
+
 /* ============================================================
    Transitions — smooth hover/active on controls, animated
    screen changes, and the responsive workspace drawer.
@@ -255,6 +271,39 @@ input,
   letter-spacing: 2.5px;
   font-size: 14px;
 }
+.lp-logo > span {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+.lp-tagline {
+  font-family: "IBM Plex Mono", monospace;
+  font-weight: 500;
+  font-stretch: 100%;
+  letter-spacing: 0.12em;
+  font-size: 8.5px;
+  color: var(--ink3);
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+.lp-theme-toggle {
+  border: 1px solid var(--divider);
+  background: var(--panel);
+  color: var(--ink2);
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.lp-theme-toggle:hover {
+  background: var(--wash);
+  color: var(--ink);
+}
 .lp-navlink {
   font: 500 13px "Instrument Sans", sans-serif;
   color: var(--ink2);
@@ -308,10 +357,14 @@ input,
   font-family: "Archivo", sans-serif;
   font-stretch: 125%;
   font-weight: 800;
-  font-size: clamp(30px, 5vw, 52px);
-  line-height: 1.03;
-  letter-spacing: -0.5px;
+  font-size: clamp(32px, 5.2vw, 64px);
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
   margin: 14px 0 0;
+}
+.lp-h1-dim {
+  color: var(--ink3);
 }
 .lp-sub {
   font: 400 clamp(15px, 1.6vw, 18px) "Instrument Sans", sans-serif;
@@ -389,23 +442,29 @@ input,
   place-items: center;
 }
 .lp-statband {
-  background: var(--ink);
-  border-radius: 14px;
-  padding: 40px;
+  border: 1px solid var(--ink4);
+  border-radius: 0;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 24px;
+  gap: 0;
   margin-top: 8px;
+}
+.lp-stat {
+  padding: 32px 28px;
+  border-right: 1px solid var(--divider);
+}
+.lp-stat:last-child {
+  border-right: none;
 }
 .lp-stat b {
   font: 700 clamp(30px, 4vw, 44px) "IBM Plex Mono", monospace;
-  color: #fff;
+  color: var(--ink);
   display: block;
   line-height: 1;
 }
 .lp-stat span {
   font: 500 11px "IBM Plex Mono", monospace;
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--ink3);
   letter-spacing: 0.6px;
 }
 .lp-finalcta {
@@ -446,6 +505,9 @@ input,
   .lp-nav {
     padding: 12px 16px;
   }
+  .lp-tagline {
+    display: none;
+  }
   .lp-wrap {
     padding: 0 16px;
   }
@@ -484,26 +546,58 @@ input,
   padding: 4px 0 4px 24px;
 }
 .lp-pain-card {
-  width: min(460px, 78vw);
+  width: min(560px, 82vw);
   flex: none;
-  border: 1px solid rgba(244, 246, 248, 0.18);
-  background: rgba(244, 246, 248, 0.04);
-  padding: 28px 26px;
 }
 .lp-pain-card h3 {
-  font: 600 20px "Instrument Sans", sans-serif;
-  margin: 14px 0 10px;
+  font-family: "Archivo", sans-serif;
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: clamp(32px, 4.2vw, 52px);
+  line-height: 1;
+  text-transform: uppercase;
+  margin: 14px 0 14px;
 }
 .lp-pain-card p {
-  font: 400 14.5px "Instrument Sans", sans-serif;
-  line-height: 1.55;
+  font: 400 17px "Instrument Sans", sans-serif;
+  line-height: 1.6;
   color: rgba(244, 246, 248, 0.72);
   margin: 0;
+  max-width: 40ch;
 }
 .lp-pain-tag {
   font: 600 10px "IBM Plex Mono", monospace;
   letter-spacing: 1.4px;
   color: #f25c05;
+}
+.lp-problem-fog {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: radial-gradient(ellipse 60% 50% at 50% 40%, rgba(244, 246, 248, 0.14), transparent 70%);
+}
+.lp-problem-floaters {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.lp-float-card {
+  position: absolute;
+  width: 210px;
+  padding: 12px 14px;
+  background: rgba(244, 246, 248, 0.06);
+  border: 1px solid rgba(244, 246, 248, 0.22);
+  font: 500 11px "IBM Plex Mono", monospace;
+  line-height: 1.5;
+  letter-spacing: 0.2px;
+  color: rgba(244, 246, 248, 0.55);
+}
+@media (max-width: 900px) {
+  .lp-problem-floaters {
+    display: none;
+  }
 }
 
 .lp-station {
@@ -521,7 +615,7 @@ input,
 }
 .lp-station-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 5fr 7fr;
   gap: 56px;
   align-items: center;
 }
@@ -609,7 +703,19 @@ input,
   display: block;
 }
 
+.lp-s2-stage {
+  position: relative;
+  height: 620px;
+}
+.lp-s2-graph {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
 .lp-classify-card {
+  max-width: 360px;
+  margin-top: 24px;
   padding: 22px 24px 26px;
 }
 .lp-classify-target {
@@ -712,7 +818,7 @@ input,
 }
 .lp-logo-cell {
   background: var(--surface);
-  height: 84px;
+  height: 88px;
   display: grid;
   place-items: center;
   font: 500 11px "IBM Plex Mono", monospace;
@@ -722,7 +828,7 @@ input,
 .lp-quote {
   margin-top: 60px;
   display: grid;
-  grid-template-columns: 54px 1fr;
+  grid-template-columns: 60px 1fr;
   gap: 28px;
   max-width: 820px;
 }
@@ -730,7 +836,7 @@ input,
   font-family: "Archivo", sans-serif;
   font-stretch: 125%;
   font-weight: 800;
-  font-size: 64px;
+  font-size: 72px;
   line-height: 0.7;
   color: var(--blue);
 }
@@ -738,7 +844,7 @@ input,
   margin: 0;
 }
 .lp-quote-body p {
-  font: 400 clamp(18px, 2.4vw, 23px) "Instrument Sans", sans-serif;
+  font: 400 24px "Instrument Sans", sans-serif;
   line-height: 1.5;
   color: var(--ink);
   margin: 0 0 20px;
@@ -796,6 +902,68 @@ input,
 .lp-hero-rig-wrap {
   height: 640px;
 }
+.lp-hero-frame {
+  position: absolute;
+  inset: 24px;
+  border: 1px solid var(--ink4);
+  pointer-events: none;
+  z-index: 1;
+}
+.lp-hero-regmark {
+  position: absolute;
+  color: var(--ink3);
+  z-index: 1;
+  pointer-events: none;
+}
+.lp-hero-regmark-tl {
+  top: 16px;
+  left: 16px;
+}
+.lp-hero-regmark-tr {
+  top: 16px;
+  right: 16px;
+}
+.lp-hero-regmark-bl {
+  bottom: 16px;
+  left: 16px;
+}
+.lp-hero-regmark-br {
+  bottom: 16px;
+  right: 16px;
+}
+.lp-hero-scrollhint {
+  position: absolute;
+  bottom: 32px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font: 500 11px "IBM Plex Mono", monospace;
+  letter-spacing: 0.16em;
+  color: var(--ink3);
+  z-index: 1;
+  pointer-events: none;
+}
+/* Icons authored with a literal ink hex track the theme automatically —
+   same convention as the svg[stroke="#5A6672"] rule above, applied to the
+   hero rig's flat/wireframe/solid geometry (the only landing section that
+   isn't a fixed-dark "device frame" panel, so it actually needs to react
+   to the landing theme toggle). */
+[data-theme="dark"] .lp-hero-rig-wrap [stroke="#10161B"] {
+  stroke: #dde5ec;
+}
+[data-theme="dark"] .lp-hero-rig-wrap [fill="#10161B"] {
+  fill: #dde5ec;
+}
+.lp-cta-h2 {
+  font-family: "Archivo", sans-serif;
+  font-stretch: 125%;
+  font-weight: 800;
+  font-size: clamp(30px, 4.4vw, 56px);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  margin: 10px 0 0;
+}
 
 .lp-titleblock {
   border-top: 1.5px solid var(--ink);
@@ -830,6 +998,74 @@ input,
   color: var(--ink4);
 }
 
+/* Intro loader — plays once per browser session (sessionStorage-gated),
+   never for prefers-reduced-motion visitors (Loader.tsx never mounts it
+   there). Reuses the titleblock visual language from the page footer. */
+.lp-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  transition: transform 0.7s cubic-bezier(0.7, 0, 0.2, 1), opacity 0.5s;
+}
+.lp-loader-leaving {
+  transform: translateY(-100%);
+  opacity: 0;
+}
+.lp-loader-titleblock {
+  border-top: 1.5px solid var(--ink);
+  min-width: min(420px, 82vw);
+}
+.lp-loader-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--divider);
+  font: 500 12px "IBM Plex Mono", monospace;
+  opacity: 0;
+  animation: loaderRowIn 0.5s ease forwards;
+}
+.lp-loader-row:last-child {
+  border-bottom: none;
+}
+.lp-loader-k {
+  color: var(--ink4);
+  letter-spacing: 1.2px;
+}
+.lp-loader-v {
+  color: var(--ink);
+  letter-spacing: 0.4px;
+}
+.lp-loader-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 13px;
+  margin-left: 4px;
+  background: var(--ink);
+  vertical-align: -2px;
+  animation: loaderBlink 1s steps(1) infinite;
+}
+@keyframes loaderRowIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes loaderBlink {
+  50% {
+    opacity: 0;
+  }
+}
+
 @media (max-width: 900px) {
   .lp-station-grid {
     grid-template-columns: 1fr;
@@ -852,8 +1088,191 @@ input,
     grid-template-columns: repeat(2, 1fr);
   }
 }
+/* ============================================================
+   Legal pages (/terms) — same tokens/typography as the rest of the
+   marketing site, read as a "controlled document" rather than a
+   generic legal wall of text: the titleblock strip above the body
+   (markup lives in the page itself, reuses .lp-titleblock) plus a
+   warning-wash callout for the drafting notice.
+   ============================================================ */
+.lp-legal {
+  max-width: 740px;
+  margin: 0 auto;
+  padding: 44px 0 110px;
+}
+.lp-legal-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: var(--warn-wash);
+  border-left: 3px solid var(--warn);
+  border-radius: 6px;
+  padding: 14px 16px;
+  margin: 28px 0 40px;
+}
+.lp-legal-note p {
+  font: 500 12.5px "IBM Plex Mono", monospace;
+  color: var(--warn-text);
+  line-height: 1.6;
+  margin: 0;
+}
+.lp-legal h2 {
+  font-family: "Archivo", sans-serif;
+  font-stretch: 125%;
+  font-weight: 700;
+  font-size: clamp(17px, 2.1vw, 20px);
+  letter-spacing: -0.2px;
+  color: var(--ink);
+  margin: 40px 0 12px;
+}
+.lp-legal h2:first-of-type {
+  margin-top: 8px;
+}
+.lp-legal h2 span {
+  font: 600 13px "IBM Plex Mono", monospace;
+  color: var(--blue);
+  margin-right: 10px;
+}
+.lp-legal p,
+.lp-legal li {
+  font: 400 14.5px "Instrument Sans", sans-serif;
+  color: var(--ink2);
+  line-height: 1.7;
+  margin: 0 0 14px;
+}
+.lp-legal ul,
+.lp-legal ol {
+  margin: 0 0 14px;
+  padding-left: 22px;
+}
+.lp-legal li {
+  margin-bottom: 8px;
+}
+.lp-legal strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.lp-legal a {
+  color: var(--blue);
+}
+.lp-legal-updated {
+  font: 500 11px "IBM Plex Mono", monospace;
+  letter-spacing: 0.6px;
+  color: var(--ink3);
+  text-transform: uppercase;
+  margin-top: 8px;
+}
+
+/* ============================================================
+   Landing cookie notice — fixed bottom bar, dismissed once and
+   remembered locally. See CookieConsent.tsx for why this is a
+   notice, not an accept/reject consent gate.
+   ============================================================ */
+.lp-cookie-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  background: var(--panel);
+  border-top: 1px solid var(--divider);
+  box-shadow: 0 -6px 24px rgba(16, 22, 27, 0.1);
+  animation: toastIn 0.3s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.lp-cookie-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 14px 24px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.lp-cookie-text {
+  flex: 1;
+  min-width: 240px;
+  font: 400 12.5px "Instrument Sans", sans-serif;
+  color: var(--ink2);
+  line-height: 1.55;
+  margin: 0;
+}
+.lp-cookie-text a {
+  color: var(--blue);
+  font-weight: 600;
+}
+.lp-cookie-text code {
+  font: 500 11px "IBM Plex Mono", monospace;
+  background: var(--wash);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.lp-cookie-actions {
+  display: flex;
+  gap: 10px;
+  flex: none;
+}
+.lp-cookie-btn {
+  border: none;
+  background: #f25c05;
+  color: #fff;
+  font: 600 12.5px "Instrument Sans", sans-serif;
+  padding: 8px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lp-cookie-btn:hover {
+  background: #d94f00;
+}
+.lp-cookie-btn-ghost {
+  border: 1px solid var(--divider);
+  background: transparent;
+  color: var(--ink2);
+  font: 600 12.5px "Instrument Sans", sans-serif;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lp-cookie-btn-ghost:hover {
+  background: var(--wash);
+  color: var(--ink);
+}
+.lp-cookie-detail {
+  padding-top: 0;
+  padding-bottom: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.lp-cookie-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font: 500 11.5px "IBM Plex Mono", monospace;
+  color: var(--ink3);
+  border-top: 1px solid var(--hairline);
+  padding-top: 8px;
+}
+.lp-cookie-row strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+@media (max-width: 620px) {
+  .lp-cookie-inner {
+    padding: 14px 16px;
+  }
+  .lp-cookie-actions {
+    width: 100%;
+  }
+  .lp-cookie-actions button {
+    flex: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .lp-pin-stage,
+  /* The "Status quo" pain-card section (.lp-pin-stage/.lp-problem-host) is
+     deliberately excluded here — product decision to always play its
+     scroll-pinned animation, OS/browser reduced-motion preference included.
+     See PLAN.md. Every other pinned section still gets the static fallback. */
   .lp-station-stage,
   .lp-cta-stage,
   .lp-hero-stage {
@@ -861,7 +1280,7 @@ input,
     height: auto;
     min-height: 0;
   }
-  .lp-pin-host {
+  .lp-pin-host:not(.lp-problem-host) {
     height: auto !important;
   }
   .lp-hero-rig-wrap {

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { parseDrawingCallout, type ParsedChar } from "./parse";
 import { toDrawingImage, pdfRenderScale } from "./raster";
 import { ocrLines, type OcrLine } from "./ocr";
@@ -7,6 +7,8 @@ import { putOcrLines } from "./cache";
 import { vectorLines, analyzePdf } from "./vector";
 import { vectorPathSegments } from "./vectorPaths";
 import { rasterEdgeSegments } from "./raster-edges";
+import { findChainedSingleDigits } from "./regions";
+import { allTextLines } from "./search";
 import { detectAndPersistTables, detectAndPersistViews, ballooningPairs } from "./tables";
 import { assignViewId } from "./views";
 import { computeNumbering } from "@/lib/numbering";
@@ -20,7 +22,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function setJob(id: string, data: any) {
   try {
-    await prisma.job.update({ where: { id }, data });
+    const { error } = await supabaseAdmin.from("Job").update(data).eq("id", id);
+    if (error) throw error;
   } catch {
     /* job may be gone */
   }
@@ -62,6 +65,21 @@ export function placeParsed(pairs: { l: OcrLine; p: ParsedChar }[]): PlacedCallo
     });
 }
 
+// Proximity dedup for recheck's "missed" mode — same-type only. Real bug
+// found 2026-08-18: a flat "any type within 34px counts as covered" check
+// silently ate 125 of 126 real "PLT6 THK." characteristics on a real
+// chequered-plate schedule, because each one sits ~27px directly below its
+// paired "CHQD<n>" tag (confirmed on real data: 126/126 real TAG survivors
+// would swallow their own paired THK candidate at that distance) — two
+// genuinely different characteristics, not a duplicate OCR read of the same
+// one. The 34px radius exists to catch the SAME text detected twice (the
+// page is OCR'd horizontal + 90°-rotated, so one callout can surface as two
+// nearby lines) — that's only ever the same type, so this only counts a
+// same-type neighbor as a duplicate.
+export function isDuplicateOf(type: string, x: number, y: number, existing: { type: string; x: number; y: number }[], radius = 34): boolean {
+  return existing.some((e) => e.type === type && Math.hypot(x - e.x, y - e.y) < radius);
+}
+
 // The grammar's own per-branch confidence ceilings (parse.ts, all <= 0.9)
 // were tuned for OCR uncertainty — even a line read with perfect confidence
 // (vector extraction always reports conf:1, see vector.ts) still capped out
@@ -78,16 +96,33 @@ function finalConf(lineConf: number, p: ParsedChar): number {
 }
 
 // Run the grammar over OCR lines, dropping anything that isn't a callout.
+// Second pass: recover single-digit dimensions (a "2" plate thickness, a "6"
+// weld leg size) that the grammar deliberately never accepts alone — see
+// findChainedSingleDigits's own comment in regions.ts for why blind
+// single-digit acceptance isn't safe, and why "shares a baseline with an
+// already-confirmed dimension" is. Both `runPipeline` and recheck's
+// full-mode redetect call this one function, so they get the recovery for
+// free — same "one choke point, every caller benefits" shape as
+// excludeRegions/computeNumbering.
 export function parsePairs(lines: OcrLine[]): { l: OcrLine; p: ParsedChar }[] {
-  return lines
+  const primary = lines
     .map((l) => ({ l, p: parseDrawingCallout(l.text) }))
     .filter((x): x is { l: OcrLine; p: ParsedChar } => !!x.p);
+  const chained = findChainedSingleDigits(
+    lines,
+    primary.map((x) => ({ cx: x.l.cx, cy: x.l.cy })),
+  );
+  const chainedPairs = chained.map((l) => ({
+    l,
+    p: { type: "LIN", nom: l.text.trim(), sym: "none", unit: "mm", raw: l.text, conf: 0.6 } as ParsedChar,
+  }));
+  return [...primary, ...chainedPairs];
 }
 
 export async function runPipeline(
   jobId: string,
   documentId: string,
-  opts: { sample?: boolean; filePath?: string; mime?: string; method?: "vector" | "ocr" },
+  opts: { sample?: boolean; filePath?: string; mime?: string; method?: "vector" | "ocr"; scope?: "dims" | "all" },
 ): Promise<void> {
   try {
     await setJob(jobId, { stage: 0, pct: 10 });
@@ -99,8 +134,8 @@ export async function runPipeline(
       await setJob(jobId, { stage: 2, pct: 72 });
       await sleep(400);
       await setJob(jobId, { stage: 3, pct: 90 });
-      const needs = await prisma.characteristic.count({ where: { documentId, st: "auto", conf: { lt: 0.95 } } });
-      await prisma.document.update({ where: { id: documentId }, data: { statusText: `NEEDS REVIEW · ${needs}`, status: "review" } });
+      const { count: needs } = await supabaseAdmin.from("Characteristic").select("*", { count: "exact", head: true }).eq("documentId", documentId).eq("st", "auto").lt("conf", 0.95);
+      await supabaseAdmin.from("Document").update({ statusText: `NEEDS REVIEW · ${needs}`, status: "review" }).eq("id", documentId);
       await sleep(400);
       await setJob(jobId, { stage: 3, pct: 100, status: "done" });
       return;
@@ -126,11 +161,12 @@ export async function runPipeline(
       // LOCATE — render this page to a canvas-ready image.
       const { pngPath, width, height } = await toDrawingImage(opts.filePath, opts.mime || "", sheet);
       if (sheet === 1) page1 = { pngPath, width, height };
-      await prisma.documentPage.upsert({
-        where: { documentId_page: { documentId, page: sheet } },
-        create: { documentId, page: sheet, imagePath: pngPath, imageW: width, imageH: height, widthPt: pageInfo.widthPt || null, heightPt: pageInfo.heightPt || null },
-        update: { imagePath: pngPath, imageW: width, imageH: height, widthPt: pageInfo.widthPt || null, heightPt: pageInfo.heightPt || null },
-      });
+      await supabaseAdmin
+        .from("DocumentPage")
+        .upsert(
+          { documentId, page: sheet, imagePath: pngPath, imageW: width, imageH: height, widthPt: pageInfo.widthPt || null, heightPt: pageInfo.heightPt || null },
+          { onConflict: "documentId,page" },
+        );
 
       // READ + PARSE — get this page's callout text, then run the grammar.
       // Keep the lines: search reads them from the cache instead of
@@ -168,7 +204,19 @@ export async function runPipeline(
       // with no views detected, numbering below reduces to plain reading order.
       const views = await detectAndPersistViews(documentId, sheet, lines, width, height, lineSegments);
       allViews.push(...views.map((v) => ({ id: v.id, order: v.order })));
-      const placedRaw = placeParsed(ballooningPairs(parsePairs(lines), regions));
+      // TEXT inclusion (scope "all") — the same opt-in signal recheck/route.ts
+      // already honors for every recheck trigger (see its scope comment). The
+      // FIRST extraction never had this path at all, so with TEXT selected in
+      // the EXTRACT filter a fresh upload recognized no plain-text lines
+      // until a recheck was run on the exact same cached lines — real user
+      // report ("texts are recognized only when rechecking after the first
+      // analyzing"), verified on the real STR5 document: the initial pipeline
+      // persisted exactly its 115 grammar survivors, and the later recheck's
+      // 67 TXT rows were content the pipeline had structurally no way to add.
+      // Same choke points as recheck: allTextLines wraps what the grammar
+      // rejects, ballooningPairs excludes title/table/zone regions.
+      const textPairs = opts.scope === "all" ? allTextLines(lines) : [];
+      const placedRaw = placeParsed(ballooningPairs([...parsePairs(lines), ...textPairs], regions));
       for (const x of placedRaw) {
         allPlaced.push({ ...x, _idx: allPlaced.length, sheet, viewId: assignViewId(x.boxX + x.boxW / 2, x.boxY + x.boxH / 2, views, width, height) });
       }
@@ -188,41 +236,36 @@ export async function runPipeline(
     const placed = allPlaced.map((x) => ({ ...x, n: numOf.get(String(x._idx))!.n, viewLocalN: numOf.get(String(x._idx))!.viewLocalN }));
 
     const needs = placed.filter((x) => x.conf < 0.95).length;
-    // One transaction: createMany succeeding while the status-update fails
-    // (a real, if rare, risk — a transient SQLite busy/lock) used to leave
-    // real characteristic rows behind under a Document row marked "fail" —
-    // a later Retry (which assumes "fail" means zero characteristics, per
-    // the atomic claim in extract/route.ts) would then create duplicates on
-    // top of them. Atomic now: either both land, or neither does.
-    await prisma.$transaction(async (tx) => {
-      if (placed.length) {
-        await tx.characteristic.createMany({
-          data: placed.map((x) => ({
-            documentId, n: x.n, sheet: x.sheet, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
-            tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
-            boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
-            raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,
-          })),
-        });
-      }
-      await tx.document.update({
-        where: { id: documentId },
-        data: {
-          status: placed.length ? "review" : "fail",
-          statusText: placed.length ? `NEEDS REVIEW · ${needs}` : "NO CALLOUTS FOUND",
-          charCount: placed.length,
-          // sheets is set at upload from the real page count — don't clobber it
-          // back to 1 here, or a 3-sheet PDF reports "1 SHEET" after extraction.
-          // imagePath/imageW/imageH stay a legacy mirror of PAGE 1 — real
-          // per-sheet data lives on DocumentPage now (populated above).
-          imagePath: page1.pngPath,
-          imageW: page1.width,
-          imageH: page1.height,
-          fileMime: opts.mime ?? null,
-          extractMethod: opts.method === "vector" && isPdf ? "vector" : "ocr",
-        },
-      });
+    // One RPC (pipeline_commit_characteristics, in
+    // supabase/migrations/20260802000001_rpc_functions.sql): the bulk insert
+    // succeeding while the status-update fails (a real, if rare, risk — a
+    // transient DB error) used to leave real characteristic rows behind
+    // under a Document row marked "fail" — a later Retry (which assumes
+    // "fail" means zero characteristics, per the atomic claim in
+    // extract/route.ts) would then create duplicates on top of them. Atomic:
+    // either both land, or neither does.
+    const { error: commitError } = await supabaseAdmin.rpc("pipeline_commit_characteristics", {
+      p_document_id: documentId,
+      p_characteristics: placed.map((x) => ({
+        n: x.n, sheet: x.sheet, viewId: x.viewId, viewLocalN: x.viewLocalN, type: x.p.type, pre: x.p.pre ?? null, nom: x.p.nom ?? null, sym: x.p.sym,
+        tp: x.p.tp ?? null, tm: x.p.tm ?? null, suf: x.p.suf ?? null, unit: x.p.unit, conf: x.conf, st: "auto",
+        boxX: x.boxX, boxY: x.boxY, boxW: x.boxW, boxH: x.boxH, balX: x.balX, balY: x.balY, zone: "—",
+        raw: x.p.raw ?? null, disp: x.p.disp ?? null, manual: false,
+      })),
+      p_status: placed.length ? "review" : "fail",
+      p_status_text: placed.length ? `NEEDS REVIEW · ${needs}` : "NO CALLOUTS FOUND",
+      p_char_count: placed.length,
+      // sheets is set at upload from the real page count — don't clobber it
+      // back to 1 here, or a 3-sheet PDF reports "1 SHEET" after extraction.
+      // imagePath/imageW/imageH stay a legacy mirror of PAGE 1 — real
+      // per-sheet data lives on DocumentPage now (populated above).
+      p_image_path: page1.pngPath,
+      p_image_w: page1.width,
+      p_image_h: page1.height,
+      p_file_mime: opts.mime ?? null,
+      p_extract_method: opts.method === "vector" && isPdf ? "vector" : "ocr",
     });
+    if (commitError) throw commitError;
 
     await sleep(300);
     await setJob(jobId, { stage: 3, pct: 100, status: "done" });
@@ -230,8 +273,6 @@ export async function runPipeline(
     await setJob(jobId, { status: "failed", error: String(e).slice(0, 200) });
     // The Document used to keep status:"proc"/"PROCESSING" forever when the
     // pipeline threw — a permanently "processing" row with no way back.
-    await prisma.document
-      .update({ where: { id: documentId }, data: { status: "fail", statusText: "EXTRACTION FAILED" } })
-      .catch(() => {});
+    await supabaseAdmin.from("Document").update({ status: "fail", statusText: "EXTRACTION FAILED" }).eq("id", documentId);
   }
 }

@@ -24,7 +24,7 @@ const MONO = "'IBM Plex Mono', ui-monospace, monospace";
 const SANS = "'Instrument Sans', system-ui, sans-serif";
 const ARCH = "'Archivo', sans-serif";
 
-const TABS = ["JOBS", "MODELS", "QUALITY", "API", "AUDIT"] as const;
+const TABS = ["JOBS", "MODELS", "QUALITY", "API", "BILLING", "AUDIT"] as const;
 type Tab = (typeof TABS)[number];
 
 const statusColor: Record<string, string> = { running: C.blue, done: C.green, failed: C.red, prod: C.green, staged: C.amber, eval: C.ink3, ok: C.green, review: C.amber, proc: C.blue, fail: C.red, queue: C.ink3 };
@@ -37,6 +37,10 @@ export default function AdminPortal() {
   const [audit, setAudit] = React.useState<any[]>([]);
   const [orgs, setOrgs] = React.useState<any[]>([]);
   const [packs, setPacks] = React.useState<any[]>([]);
+  const [subscriptionsEnabled, setSubscriptionsEnabled] = React.useState(false);
+  const [ocrEngine, setOcrEngine] = React.useState<"tesseract" | "paddle">("paddle");
+  const [subPlans, setSubPlans] = React.useState<any[]>([]);
+  const [subs, setSubs] = React.useState<any[]>([]);
   const [selectedOrgId, setSelectedOrgId] = React.useState<string | null>(null);
   const [orgKeys, setOrgKeys] = React.useState<any[]>([]);
   const [orgCredits, setOrgCredits] = React.useState<{ balances: any[]; transactions: any[] } | null>(null);
@@ -51,6 +55,9 @@ export default function AdminPortal() {
   const packNameRef = React.useRef<HTMLInputElement>(null);
   const packCreditsRef = React.useRef<HTMLInputElement>(null);
   const packPriceRef = React.useRef<HTMLInputElement>(null);
+  const planNameRef = React.useRef<HTMLInputElement>(null);
+  const planPriceRef = React.useRef<HTMLInputElement>(null);
+  const planIntervalRef = React.useRef<HTMLSelectElement>(null);
 
   const j = (u: string) => fetch(u).then((r) => r.json());
   const loadJobs = React.useCallback(() => j("/api/admin/jobs").then(setJobs).catch(() => {}), []);
@@ -59,6 +66,10 @@ export default function AdminPortal() {
   const loadAudit = React.useCallback(() => j("/api/admin/audit").then(setAudit).catch(() => {}), []);
   const loadOrgs = React.useCallback(() => j("/api/admin/orgs").then(setOrgs).catch(() => {}), []);
   const loadPacks = React.useCallback(() => j("/api/admin/credit-packs").then(setPacks).catch(() => {}), []);
+  const loadBillingToggle = React.useCallback(() => j("/api/admin/billing").then((d) => setSubscriptionsEnabled(!!d.enabled)).catch(() => {}), []);
+  const loadOcrEngine = React.useCallback(() => j("/api/admin/ocr-engine").then((d) => setOcrEngine(d.engine === "tesseract" ? "tesseract" : "paddle")).catch(() => {}), []);
+  const loadSubPlans = React.useCallback(() => j("/api/admin/billing/plans").then(setSubPlans).catch(() => {}), []);
+  const loadSubs = React.useCallback(() => j("/api/admin/billing/subscriptions").then(setSubs).catch(() => {}), []);
   const loadOrgDetail = React.useCallback((id: string) => {
     j(`/api/admin/orgs/${id}/keys`).then(setOrgKeys).catch(() => {});
     j(`/api/admin/orgs/${id}/credits`).then(setOrgCredits).catch(() => {});
@@ -71,13 +82,17 @@ export default function AdminPortal() {
     loadAudit();
     loadOrgs();
     loadPacks();
+    loadBillingToggle();
+    loadOcrEngine();
+    loadSubPlans();
+    loadSubs();
     const t = setInterval(() => {
       loadJobs();
       loadMetrics();
       setTick((n) => n + 1);
     }, 2500);
     return () => clearInterval(t);
-  }, [loadJobs, loadModels, loadMetrics, loadAudit, loadOrgs, loadPacks]);
+  }, [loadJobs, loadModels, loadMetrics, loadAudit, loadOrgs, loadPacks, loadBillingToggle, loadOcrEngine, loadSubPlans, loadSubs]);
 
   React.useEffect(() => {
     if (selectedOrgId) loadOrgDetail(selectedOrgId);
@@ -161,6 +176,53 @@ export default function AdminPortal() {
     }
   }
 
+  async function toggleSubscriptions(enabled: boolean) {
+    try {
+      const res = await fetch("/api/admin/billing", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "failed");
+      setSubscriptionsEnabled(enabled);
+      setNotice({ type: "ok", msg: enabled ? "subscriptions ON — beta is closed" : "subscriptions OFF — beta is open" });
+      loadAudit();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function setOcrEngineSetting(engine: "tesseract" | "paddle") {
+    try {
+      const res = await fetch("/api/admin/ocr-engine", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ engine }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "failed");
+      setOcrEngine(engine);
+      setNotice({ type: "ok", msg: `OCR engine set to ${engine === "tesseract" ? "Tesseract" : "PaddleOCR"} — takes effect on the next extraction` });
+      loadAudit();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function createSubPlan(name: string, priceCents: number, interval: string) {
+    try {
+      await post("/api/admin/billing/plans", { name, priceCents, interval });
+      setNotice({ type: "ok", msg: "subscription plan created" });
+      loadSubPlans();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
+  async function toggleSubPlanActive(id: string, active: boolean) {
+    try {
+      const res = await fetch(`/api/admin/billing/plans/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ active }) });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "failed");
+      setNotice({ type: "ok", msg: active ? "plan activated" : "plan deactivated" });
+      loadSubPlans();
+    } catch (e) {
+      setNotice({ type: "error", msg: e instanceof Error ? e.message : "failed" });
+    }
+  }
+
   const card: React.CSSProperties = { background: C.panel, border: `1px solid ${C.border}`, borderRadius: 8 };
   const th: React.CSSProperties = { font: `600 9px ${MONO}`, letterSpacing: "0.8px", color: C.ink3, padding: "8px 12px", textAlign: "left" };
   const td: React.CSSProperties = { font: `500 12px ${MONO}`, color: C.ink, padding: "9px 12px", borderTop: `1px solid ${C.hair}` };
@@ -202,6 +264,8 @@ export default function AdminPortal() {
             {t}
             {t === "JOBS" && jobs.filter((x) => x.status === "running").length > 0 ? ` · ${jobs.filter((x) => x.status === "running").length}` : ""}
             {t === "API" && orgs.length > 0 ? ` · ${orgs.length}` : ""}
+            {t === "BILLING" && subscriptionsEnabled ? " · ON" : ""}
+            {t === "MODELS" ? ` · ${ocrEngine === "tesseract" ? "TESSERACT" : "PADDLE"}` : ""}
           </button>
         ))}
       </div>
@@ -253,6 +317,33 @@ export default function AdminPortal() {
         {/* MODEL REGISTRY */}
         {tab === "MODELS" && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={card}>
+              <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>OCR ENGINE</div>
+              <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <div style={{ display: "flex", border: `1px solid ${C.border}`, borderRadius: 6, overflow: "hidden" }}>
+                    <button
+                      onClick={() => setOcrEngineSetting("tesseract")}
+                      style={{ border: "none", cursor: "pointer", padding: "7px 16px", font: `600 11px ${MONO}`, background: ocrEngine === "tesseract" ? C.orange : "transparent", color: ocrEngine === "tesseract" ? "#fff" : C.ink2 }}
+                    >
+                      TESSERACT
+                    </button>
+                    <button
+                      onClick={() => setOcrEngineSetting("paddle")}
+                      style={{ border: "none", borderLeft: `1px solid ${C.border}`, cursor: "pointer", padding: "7px 16px", font: `600 11px ${MONO}`, background: ocrEngine === "paddle" ? C.green : "transparent", color: ocrEngine === "paddle" ? "#0A0E12" : C.ink2 }}
+                    >
+                      PADDLEOCR
+                    </button>
+                  </div>
+                  {pill(ocrEngine === "paddle" ? "HIGHER RECALL, SLOWER" : "FASTER, ORIGINAL", ocrEngine === "paddle" ? C.green : C.amber)}
+                </div>
+                <div style={{ font: `500 11px ${MONO}`, color: C.ink3, lineHeight: 1.6 }}>
+                  TESSERACT: ~5s/sheet, the original engine. PADDLEOCR: ~80-100s/sheet, measurably better recall on
+                  dense drawings (104 vs 86 real characteristics on a real test sheet — see PLAN.md). Takes effect on
+                  the next extraction or full recheck; does not re-run any already-extracted document.
+                </div>
+              </div>
+            </div>
             <div style={{ ...card, padding: "12px 16px", font: `500 11px ${MONO}`, color: C.ink2, borderLeft: `3px solid ${C.orange}` }}>
               LICENSE GOVERNANCE — a <span style={{ color: C.red }}>RESEARCH</span>-licensed model can never reach production. Promotion is blocked server-side until the commercial swap.
             </div>
@@ -458,6 +549,100 @@ export default function AdminPortal() {
                         <td style={{ ...td, color: C.ink2 }}>{(p.priceCents / 100).toFixed(2)} {p.currency.toUpperCase()}</td>
                         <td style={td}>{pill(p.active ? "ACTIVE" : "OFF", p.active ? C.green : C.ink3)}</td>
                         <td style={{ ...td, color: C.ink3, fontSize: 10 }}>{p.stripePriceId || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* BILLING — beta/subscription toggle, plan catalog, active subscriptions */}
+        {tab === "BILLING" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={card}>
+              <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>SELF-SERVE SUBSCRIPTIONS</div>
+              <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  <div style={{ display: "flex", border: `1px solid ${C.border}`, borderRadius: 6, overflow: "hidden" }}>
+                    <button
+                      onClick={() => toggleSubscriptions(false)}
+                      style={{ border: "none", cursor: "pointer", padding: "7px 16px", font: `600 11px ${MONO}`, background: !subscriptionsEnabled ? C.orange : "transparent", color: !subscriptionsEnabled ? "#fff" : C.ink2 }}
+                    >
+                      BETA — OFF
+                    </button>
+                    <button
+                      onClick={() => toggleSubscriptions(true)}
+                      style={{ border: "none", borderLeft: `1px solid ${C.border}`, cursor: "pointer", padding: "7px 16px", font: `600 11px ${MONO}`, background: subscriptionsEnabled ? C.green : "transparent", color: subscriptionsEnabled ? "#0A0E12" : C.ink2 }}
+                    >
+                      SUBSCRIPTIONS — ON
+                    </button>
+                  </div>
+                  {pill(subscriptionsEnabled ? "GATING LIVE" : "UNRESTRICTED", subscriptionsEnabled ? C.green : C.ink3)}
+                </div>
+                <div style={{ font: `500 11px ${MONO}`, color: C.ink3, lineHeight: 1.6 }}>
+                  OFF (beta): self-serve customers get unlimited free extractions, no paywall. ON: a customer is asked to
+                  subscribe once their 3 free documents are used up. Turning this off does not cancel or refund existing
+                  subscriptions — customers keep being billed until they cancel via the billing portal.
+                </div>
+              </div>
+            </div>
+
+            <div style={card}>
+              <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>PLAN CATALOG</div>
+              <div style={{ padding: 12, display: "flex", gap: 8, alignItems: "center", borderBottom: `1px solid ${C.hair}` }}>
+                <input ref={planNameRef} placeholder="name (Pro)" style={input} />
+                <input ref={planPriceRef} type="number" min={1} placeholder="price (cents)" style={{ ...input, width: 120 }} />
+                <select ref={planIntervalRef} defaultValue="month" style={{ ...input, width: 100 }}>
+                  <option value="month">MONTHLY</option>
+                  <option value="year">YEARLY</option>
+                </select>
+                <button
+                  onClick={() => createSubPlan(planNameRef.current?.value || "", Number(planPriceRef.current?.value) || 0, planIntervalRef.current?.value || "month")}
+                  style={btn}
+                >
+                  CREATE PLAN (real Stripe product)
+                </button>
+              </div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 600, borderCollapse: "collapse" }}>
+                  <thead><tr>{["NAME", "PRICE", "INTERVAL", "ACTIVE", "STRIPE", ""].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {subPlans.length === 0 && <tr><td style={{ ...td, color: C.ink3 }} colSpan={6}>No subscription plans yet — customers can&apos;t subscribe until one exists.</td></tr>}
+                    {subPlans.map((p) => (
+                      <tr key={p.id}>
+                        <td style={{ ...td, fontFamily: SANS, fontWeight: 600 }}>{p.name}</td>
+                        <td style={{ ...td, color: C.ink2 }}>{(p.priceCents / 100).toFixed(2)} {String(p.currency).toUpperCase()}</td>
+                        <td style={{ ...td, color: C.ink2 }}>{p.intervalCount > 1 ? `every ${p.intervalCount} ${p.interval}s` : p.interval}</td>
+                        <td style={td}>{pill(p.active ? "ACTIVE" : "OFF", p.active ? C.green : C.ink3)}</td>
+                        <td style={{ ...td, color: C.ink3, fontSize: 10 }}>{p.stripePriceId || "—"}</td>
+                        <td style={td}>
+                          <button onClick={() => toggleSubPlanActive(p.id, !p.active)} style={{ ...btn, color: p.active ? C.red : C.green }}>
+                            {p.active ? "DEACTIVATE" : "ACTIVATE"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style={card}>
+              <div style={{ padding: "11px 14px", borderBottom: `1px solid ${C.border}`, font: `600 10px ${MONO}`, letterSpacing: "1px", color: C.ink2 }}>ACTIVE SUBSCRIPTIONS</div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse" }}>
+                  <thead><tr>{["ACCOUNT", "PLAN", "STATUS", "PERIOD END", "CANCELS"].map((h) => <th key={h} style={th}>{h}</th>)}</tr></thead>
+                  <tbody>
+                    {subs.length === 0 && <tr><td style={{ ...td, color: C.ink3 }} colSpan={5}>No subscriptions yet.</td></tr>}
+                    {subs.map((s) => (
+                      <tr key={s.id}>
+                        <td style={{ ...td, fontFamily: SANS }}>{s.account?.email || "—"}</td>
+                        <td style={{ ...td, color: C.ink2 }}>{s.plan?.name || "—"}</td>
+                        <td style={td}>{pill(String(s.status).toUpperCase(), s.status === "active" ? C.green : s.status === "past_due" ? C.amber : C.red)}</td>
+                        <td style={{ ...td, color: C.ink3 }}>{s.currentPeriodEnd ? new Date(s.currentPeriodEnd).toLocaleDateString() : "—"}</td>
+                        <td style={td}>{s.cancelAtPeriodEnd ? pill("AT PERIOD END", C.amber) : ""}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -17,7 +17,9 @@ import { renderModals } from "./parts/Modals";
 import { fold, toSafeRegExp } from "@/lib/ocr/search";
 import { parseDrawingCallout } from "@/lib/ocr/parse";
 import { detectRegions, inAnyRegion, inBbox } from "@/lib/ocr/regions";
+import { parseTitleFields, type TitleFields } from "@/lib/ocr/titleblock";
 import { detectViews, assignViewId } from "@/lib/ocr/views";
+import { CATEGORIES, categoryOf } from "@/lib/characteristic";
 import { computeNumbering } from "@/lib/numbering";
 import { resolveCanvasAction } from "@/lib/canvasDispatch";
 
@@ -86,22 +88,43 @@ type S = {
   // The upload modal is a small state machine now: analyzing the PDF and
   // waiting for a method choice are not pipeline stages, so upStage (which
   // encodes LOCATE/READ/PARSE/BALLOON) cannot express them.
-  upPhase: "empty" | "analyzing" | "review" | "running" | "done" | "failed";
+  upPhase: "empty" | "analyzing" | "review" | "running" | "done" | "failed" | "paywall";
   upAnalysis: any | null;
   upMethod: "vector" | "ocr";
   upErr: string | null;
+  paywallMsg: string | null;
   confirmOcr: boolean;
   confirmOpen: boolean;
+  howReadInfoOpen: boolean;
   docQuery: string;
   docFStatus: string;
   docFVendor: string;
   docFReviewer: string;
-  qSel: number;
-  qEditKey: string | null;
-  qVal: string;
+  // Documents list row's ⋯ popover — only one open at a time, so this lives
+  // at the top level rather than per-row. `docMenuAt` anchors it to the
+  // clicked button's own bounding rect (getBoundingClientRect), not raw
+  // click coordinates, so it lands consistently regardless of where within
+  // the button the click landed.
+  docMenuOpenId: string | null;
+  docMenuAt: { x: number; y: number } | null;
+  // Delete confirm dialog — real extracted documents are irreversibly
+  // deletable now (widened 2026-08-26, see PLAN.md), so every removal from
+  // the documents list confirms first, not just the destructive ones.
+  docDeleteId: string | null;
+  docDeleteLabel: string;
+  // Keyboard cursor over the Review Queue's document list (J/K/Enter) — the
+  // queue is a document picker now, not an inline per-balloon editor (that
+  // happens inside the workspace once a document is opened).
+  reviewSel: number;
   cleared: number;
   measure: Drag;
   lasso: Drag;
+  // Set once a lasso drag ends (instead of committing a selection
+  // immediately) — the popup this drives lets the user choose "Select" (the
+  // existing chars found inside the box) vs. "Research & Balloon" (recheck
+  // this box's OCR text for anything new). `lasso` itself stays frozen at
+  // its final rect while this is set, so the box keeps rendering.
+  lassoChoice: { ids: string[]; clientX: number; clientY: number } | null;
   addBox: Drag;
   tpl: string;
   expBalloons: boolean;
@@ -121,6 +144,13 @@ type S = {
   // table region(s), or the detected title-block region. Per-drawing, not
   // session — reset alongside searchScope on document switch.
   regionScope: "balloon" | "table" | "title";
+  // "Choose what to extract" — which characteristic categories (see
+  // lib/characteristic.ts's CATEGORIES/categoryOf) show on the canvas and in
+  // the panel. Multi-select, unlike regionScope's exclusive tabs — the user
+  // can pick DIMENSION+HOLE, or all four, and proceed. Empty array = every
+  // category visible (the default; an explicit "hide everything" isn't a
+  // real use case, so empty means "no filter" rather than "show nothing").
+  extractCats: string[];
   tables: { title: string; headers: string[]; rows: string[][]; bbox: { x0: number; y0: number; x1: number; y1: number } }[];
   // Diagram views detected on the sheet (FRONT VIEW / SECTION A-A, etc — see
   // lib/ocr/views.ts's label/cluster/whitespace cascade), each ordered for
@@ -148,9 +178,16 @@ type S = {
   searchOnly: boolean;
   ocrLines: { text: string; cx: number; cy: number; w: number; h: number; conf: number }[] | null;
   ocrWarming: boolean;
+  // The canvas image url that has actually finished loading (or errored) in
+  // the browser — compared against the CURRENT canvasImageUrl (recomputed
+  // every render from activeDoc/sheet) rather than a plain boolean, so a doc
+  // or sheet switch is automatically "loading" again with no separate reset
+  // needed, and returning to an already-loaded url (cached) is not.
+  imgLoadedUrl: string | null;
   docsData: any[] | null;
   teamData: any[] | null;
   sessionUser: { name: string; role: string; initials: string } | null;
+  isAccount: boolean; // self-serve customer, not staff — see AUTH_SUPABASE_PLAN.md
   onboarded: boolean;
   hasUploads: boolean;
   activeDoc: {
@@ -168,6 +205,11 @@ type S = {
     // sample, which renders via baked-in SVG defs and is never in this list).
     pages: { page: number; imageW: number; imageH: number; widthPt: number | null }[];
   } | null;
+  // True only while a docId route param is being hydrated into activeDoc —
+  // distinct from activeDoc being null, so Workspace can tell "still loading"
+  // from "genuinely no document open" and show a loader instead of the
+  // empty state during that fetch.
+  docLoading: boolean;
 };
 
 const ROLE_LABEL: Record<string, string> = { "QC ENGINEER": "QC Engineer", REVIEWER: "Reviewer", ADMIN: "Admin" };
@@ -260,18 +302,23 @@ export default class Vernier extends React.Component<VernierProps, S> {
     upAnalysis: null,
     upMethod: "vector",
     upErr: null,
+    paywallMsg: null,
     confirmOcr: false,
     confirmOpen: false,
+    howReadInfoOpen: false,
     docQuery: "",
     docFStatus: "",
     docFVendor: "",
     docFReviewer: "",
-    qSel: 0,
-    qEditKey: null,
-    qVal: "",
+    docMenuOpenId: null,
+    docMenuAt: null,
+    docDeleteId: null,
+    docDeleteLabel: "",
+    reviewSel: 0,
     cleared: 0,
     measure: null,
     lasso: null,
+    lassoChoice: null,
     addBox: null,
     tpl: "pdf",
     expBalloons: true,
@@ -286,6 +333,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
     panelTab: "chars",
     partNotFound: null,
     regionScope: "balloon",
+    extractCats: [],
     tables: [],
     views: [],
     reorderMode: false,
@@ -302,12 +350,15 @@ export default class Vernier extends React.Component<VernierProps, S> {
     searchOnly: false,
     ocrLines: null,
     ocrWarming: false,
+    imgLoadedUrl: null,
     docsData: null,
     teamData: null,
     sessionUser: null,
+    isAccount: false,
     onboarded: true,
     hasUploads: false,
     activeDoc: null,
+    docLoading: false,
   };
 
   // Real per-CURRENT-SHEET dims — different sheets of the same document can
@@ -353,9 +404,15 @@ export default class Vernier extends React.Component<VernierProps, S> {
     // state of whatever document the user has since switched to.
     clearInterval(this.ocrT);
     clearInterval(this.goToPartT);
+    // Fetching is async — activeDoc stays whatever it was (null on a fresh
+    // mount/deep-link) until this resolves. Without this flag, Workspace's
+    // hasDoc check reads false for the whole fetch and flashes the "No
+    // drawing open" empty state before the real drawing appears.
+    this.setState({ docLoading: true });
     this.apiGet(`/api/documents/${id}`)
       .then((d) => {
         if (!d || !d.id) {
+          this.setState({ docLoading: false });
           this.toast("COULD NOT OPEN DOCUMENT");
           this.props.navigate("/app/documents");
           return;
@@ -363,6 +420,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
         this.liveDocId = d.id;
         this.setState(
           {
+            docLoading: false,
             activeDoc: { id: d.id, drgNo: d.drgNo, title: d.title, revision: d.revision, sheets: d.sheets, isSample: !!d.isSample, hasImage: !!d.hasImage, imageW: d.imageW || 1400, imageH: d.imageH || 950, pages: Array.isArray(d.pages) ? d.pages : [] },
             chars: d.chars || [],
             tables: d.tables || [],
@@ -403,6 +461,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
         this.track("open", d.drgNo);
       })
       .catch(() => {
+        this.setState({ docLoading: false });
         this.toast("COULD NOT OPEN DOCUMENT");
         this.props.navigate("/app/documents");
       });
@@ -440,6 +499,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       // (verify-all / add-char / export) that fall back to liveDocId.
       this.liveDocId = d.primaryDocId ?? undefined;
       if (Array.isArray(d.team)) st.teamData = d.team;
+      if (typeof d.isAccount === "boolean") st.isAccount = d.isAccount;
       const s = d.settings || {};
       if (s.numberingScheme) st.numScheme = s.numberingScheme;
       if (s.balloonShape) st.shapeOv = s.balloonShape;
@@ -573,8 +633,53 @@ export default class Vernier extends React.Component<VernierProps, S> {
       return;
     }
     const o = JSON.parse(j);
-    this.setState({ chars: o.chars, rgx: o.rgx, cleared: o.cleared, views: o.views ?? this.state.views, saved: this.nowStamp() });
+    const prevChars = this.state.chars;
+    const prevViews = this.state.views;
+    const restoredChars: Char[] = o.chars;
+    const restoredViews: S["views"] = o.views ?? this.state.views;
+    this.setState({ chars: restoredChars, rgx: o.rgx, cleared: o.cleared, views: restoredViews, saved: this.nowStamp() });
     this.toast("UNDONE");
+    this.reconcileUndo(prevChars, restoredChars, prevViews, restoredViews);
+  }
+  // Round-trips the ADD/DELETE diff between what the canvas just repainted
+  // and what the server still has — this is the actual fix for TODOS.md's
+  // "undo does not round-trip": doUndo() used to only setState locally, so
+  // undoing a delete repainted the balloon on screen with no server call,
+  // and a reload showed it gone again (the toast/SAVED stamp lied). Diffs
+  // by id against the PREVIOUS (pre-undo) state, so this correctly handles
+  // every direction: a char present after undo but missing before it was
+  // deleted since the snapshot -> recreate; present before but missing
+  // after was added since the snapshot -> delete; present in both with
+  // different edit fields -> best-effort restore via the existing edit
+  // action. Fire-and-forget like every other apiSend call in this file —
+  // undo's local repaint is already optimistic, this just brings the
+  // server in line with it.
+  reconcileUndo(prevChars: Char[], restoredChars: Char[], prevViews: S["views"], restoredViews: S["views"]) {
+    const prevCharIds = new Set(prevChars.map((c) => c.id));
+    const restoredCharIds = new Set(restoredChars.map((c) => c.id));
+    const prevCharById = new Map(prevChars.map((c) => [c.id, c]));
+    for (const c of restoredChars) {
+      if (!prevCharIds.has(c.id)) {
+        this.apiSend("/api/characteristics", "POST", { ...c, documentId: this.liveDocId });
+      } else {
+        const before = prevCharById.get(c.id)!;
+        if (before.nom !== c.nom || before.tp !== c.tp || before.tm !== c.tm || before.disp !== c.disp) {
+          this.apiSend(`/api/characteristics/${c.id}`, "PATCH", { action: "edit", nom: c.nom, tp: c.tp, tm: c.tm, disp: c.disp });
+        }
+      }
+    }
+    for (const c of prevChars) {
+      if (!restoredCharIds.has(c.id)) this.apiSend(`/api/characteristics/${c.id}`, "DELETE", {});
+    }
+
+    const prevViewIds = new Set(prevViews.map((v) => v.id));
+    const restoredViewIds = new Set(restoredViews.map((v) => v.id));
+    for (const v of restoredViews) {
+      if (!prevViewIds.has(v.id)) this.apiSend("/api/views", "POST", { documentId: this.liveDocId, sheet: v.sheet, id: v.id, bbox: v.bbox, order: v.order });
+    }
+    for (const v of prevViews) {
+      if (!restoredViewIds.has(v.id)) this.apiSend(`/api/views/${v.id}`, "DELETE", {});
+    }
   }
   mut(fn: (chars: Char[]) => void, extra?: Partial<S>) {
     this.pushUndo();
@@ -595,17 +700,41 @@ export default class Vernier extends React.Component<VernierProps, S> {
   searchFilterOn(): boolean {
     return this.state.searchOpen && this.state.searchOnly && !!this.state.searchQ.trim();
   }
+  // Empty extractCats = no filter (every category shows) — see the state
+  // field's own comment for why "nothing selected" isn't a real filter state.
+  categoryVisible(c: Char): boolean {
+    const cats = this.state.extractCats;
+    return !cats.length || cats.includes(categoryOf(c.type));
+  }
+  toggleExtractCat(cat: string) {
+    this.setState((prev) => {
+      // Empty means "no filter, everything visible" (see the state field's
+      // comment) — expand to the explicit full list before toggling, or
+      // unchecking one category from an empty [] would incorrectly ADD it
+      // as the only entry (an allow-list-of-one), hiding everything else
+      // instead of hiding just the one the user unchecked.
+      const current = prev.extractCats.length ? prev.extractCats : [...CATEGORIES];
+      const next = current.includes(cat) ? current.filter((x) => x !== cat) : [...current, cat];
+      // Collapse back to [] once every category is checked again, so the
+      // "no filter" state is a single canonical value, not one of many
+      // full-list representations.
+      return { extractCats: next.length === CATEGORIES.length ? [] : next };
+    });
+  }
   visible() {
     const s = this.state;
-    const list = s.chars.filter((c) => c.sheet === s.sheet).filter((c) =>
-      s.filter === "all"
-        ? true
-        : s.filter === "needs"
-          ? this.needs(c)
-          : s.filter === "edited"
-            ? c.st === "edited"
-            : c.st === "verified",
-    );
+    const list = s.chars
+      .filter((c) => c.sheet === s.sheet)
+      .filter((c) => this.categoryVisible(c))
+      .filter((c) =>
+        s.filter === "all"
+          ? true
+          : s.filter === "needs"
+            ? this.needs(c)
+            : s.filter === "edited"
+              ? c.st === "edited"
+              : c.st === "verified",
+      );
     const scoped = this.searchFilterOn() ? list.filter((c) => this.charMatches(c)) : list;
     return [...scoped].sort(s.sortConf ? (a, b) => a.conf - b.conf : (a, b) => a.n - b.n);
   }
@@ -873,7 +1002,12 @@ export default class Vernier extends React.Component<VernierProps, S> {
     if (items.length) this.apiSend("/api/characteristics", "PATCH", { items: items.map((it) => ({ id: it.id, n: it.n, viewLocalN: it.viewLocalN })) });
     this.toast("BALLOON " + target.n + " REMOVED");
   }
-  recheck(mode: "missed" | "full") {
+  // `bbox` (mode "missed" only) is the lasso "Research & Balloon" action —
+  // scopes recognition to a user-drawn rectangle instead of the whole sheet.
+  // Same fetch/toast/error path as a whole-sheet recheck, just with a bbox in
+  // the body and area-scoped wording — kept as one method rather than a
+  // second near-duplicate fetch method.
+  recheck(mode: "missed" | "full", bbox?: { x0: number; y0: number; x1: number; y1: number }, scope?: "dims" | "all") {
     if (this.state.rechecking) return;
     const id = this.state.activeDoc?.id || this.liveDocId;
     if (!id) {
@@ -881,11 +1015,11 @@ export default class Vernier extends React.Component<VernierProps, S> {
       return;
     }
     this.setState({ rechecking: true });
-    this.toast(mode === "full" ? "RE-RECOGNIZING THE SHEET…" : "RE-CHECKING FOR MISSED CALLOUTS…");
+    this.toast(mode === "full" ? "RE-RECOGNIZING THE SHEET…" : bbox ? "RESEARCHING THIS AREA…" : "RE-CHECKING FOR MISSED CALLOUTS…");
     fetch(`/api/documents/${id}/recheck`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, sheet: this.state.sheet }),
+      body: JSON.stringify({ mode, sheet: this.state.sheet, ...(bbox ? { bbox } : {}), ...(scope ? { scope } : {}) }),
     })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .then((data) => {
@@ -897,14 +1031,42 @@ export default class Vernier extends React.Component<VernierProps, S> {
           mode === "full"
             ? "RE-RECOGNIZED — " + chars.length + " CALLOUT" + (chars.length === 1 ? "" : "S")
             : added
-              ? added + " MISSED CALLOUT" + (added === 1 ? "" : "S") + " ADDED"
-              : "NO NEW CALLOUTS FOUND",
+              ? added + (bbox ? " BALLOON" : " MISSED CALLOUT") + (added === 1 ? "" : "S") + " ADDED"
+              : bbox
+                ? "NOTHING NEW FOUND IN THAT AREA"
+                : "NO NEW CALLOUTS FOUND",
         );
       })
       .catch(() => {
         this.setState({ rechecking: false });
         this.toast("RECHECK FAILED — TRY AGAIN");
       });
+  }
+  // The 3 lasso-choice outcomes — see lassoChoice's comment on the state type.
+  commitLassoSelect() {
+    const c = this.state.lassoChoice;
+    if (!c) return;
+    this.setState({ lasso: null, lassoChoice: null, multi: c.ids, selId: c.ids[0] || null, tool: "select" });
+    if (c.ids.length) this.toast(c.ids.length + " SELECTED — V VERIFIES ALL");
+  }
+  // TEXT selected in the EXTRACT filter (or nothing filtered at all, same
+  // "show everything" semantics categoryVisible() uses) -> every recheck
+  // trigger (Recheck/missed, Re-recognize/full, lasso Research & Balloon)
+  // also picks up plain non-grammar text, not just grammar-matched
+  // dimensions. See recheck/route.ts's scope comment for the server side —
+  // was lasso-only until 2026-08-20 (real user report: the plain toolbar
+  // buttons still weren't finding TEXT-selected content either).
+  wantTextScope(): "all" | "dims" {
+    return !this.state.extractCats.length || this.state.extractCats.includes("TEXT") ? "all" : "dims";
+  }
+  commitLassoResearch() {
+    const rect = this.state.lasso;
+    if (!rect) return;
+    this.setState({ lasso: null, lassoChoice: null });
+    this.recheck("missed", { x0: rect.x1, y0: rect.y1, x1: rect.x2, y1: rect.y2 }, this.wantTextScope());
+  }
+  dismissLassoChoice() {
+    this.setState({ lasso: null, lassoChoice: null });
   }
   // The "title" scope needs the drawing's OCR lines to find the title-block
   // region client-side (regions.ts is deliberately IO-free and runs the
@@ -914,15 +1076,37 @@ export default class Vernier extends React.Component<VernierProps, S> {
     this.setState({ regionScope: scope, panelTab: scope === "table" ? "materials" : "chars" });
     if (scope === "title" && !this.state.ocrLines && !this.state.ocrWarming) this.loadOcrLines();
   }
-  // bbox + the OCR lines inside it, or null/[] before OCR has loaded / if no
-  // confident title cluster exists on this sheet.
-  titleRegionInfo(): { bbox: { x0: number; y0: number; x1: number; y1: number } | null; lines: string[] } {
+  // bbox + the OCR lines inside it (+ label:value fields parsed from those
+  // same lines, via titleblock.ts — kept out of this line-by-line detector,
+  // see that file's header comment), or null/[]/{} before OCR has loaded /
+  // if no confident title cluster exists on this sheet.
+  titleRegionInfo(): { bbox: { x0: number; y0: number; x1: number; y1: number } | null; lines: string[]; fields: TitleFields } {
     const s = this.state;
-    if (!s.ocrLines) return { bbox: null, lines: [] };
+    if (!s.ocrLines) return { bbox: null, lines: [], fields: {} };
     const bbox = detectRegions(s.ocrLines, this.docW(), this.docH()).title;
-    if (!bbox) return { bbox: null, lines: [] };
+    if (!bbox) return { bbox: null, lines: [], fields: {} };
     const lines = s.ocrLines.filter((l) => inBbox(l.cx, l.cy, bbox)).map((l) => l.text);
-    return { bbox, lines };
+    return { bbox, lines, fields: parseTitleFields(lines) };
+  }
+  // Write parsed title-block fields onto the Document record — an explicit,
+  // user-triggered action (never automatic): the filename-derived title/drgNo
+  // set at upload may already be intentional, and silently overwriting them
+  // on every OCR pass would be destructive. Same "manual always wins" posture
+  // recheck()'s own survivor-dedup already has.
+  applyTitleFields(fields: TitleFields) {
+    const id = this.state.activeDoc?.id || this.liveDocId;
+    if (!id) return;
+    const body: { drgNo?: string; title?: string; revision?: string } = {};
+    if (fields.drawingNo) body.drgNo = fields.drawingNo;
+    if (fields.title) body.title = fields.title;
+    if (fields.rev) body.revision = fields.rev;
+    if (!Object.keys(body).length) return;
+    // Optimistic — apiSend is fire-and-forget everywhere in this file (it
+    // swallows its own errors), so the local update happens immediately
+    // rather than waiting on a response that was never going to be checked.
+    this.setState((prev) => ({ activeDoc: prev.activeDoc ? { ...prev.activeDoc, ...body } : prev.activeDoc }));
+    this.apiSend(`/api/documents/${id}`, "PATCH", body);
+    this.toast("APPLIED TO DOCUMENT");
   }
   // The effective view list for the reorder UI, scoped to the CURRENT SHEET
   // only — server-persisted views if any exist for this sheet, else views
@@ -1256,6 +1440,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
       if (k === "Escape") this.setState({ confirmOpen: false });
       return;
     }
+    if (s.docDeleteId) {
+      if (k === "Escape") this.closeDeleteDocument();
+      return;
+    }
     if (s.upOpen) {
       if (k === "Escape") this.cancelUpload();
       return;
@@ -1285,19 +1473,18 @@ export default class Vernier extends React.Component<VernierProps, S> {
       else if ((k === "Delete" || k === "Backspace") && s.selId) {
         e.preventDefault();
         this.removeChar(s.selId);
-      } else if (k === "Escape") this.setState({ selId: null, multi: [], tool: "select", editId: null, measure: null });
+      } else if (k === "Escape") this.setState({ selId: null, multi: [], tool: "select", editId: null, measure: null, lasso: null, lassoChoice: null });
     } else if (this.props.screen === "review") {
-      const items = this.queueItems();
-      if (k === "j" || k === "J") this.setState({ qSel: Math.min(items.length - 1, s.qSel + 1) });
-      else if (k === "k" || k === "K") this.setState({ qSel: Math.max(0, s.qSel - 1) });
-      else if (k === "v" || k === "V") {
-        const it = items[s.qSel];
-        if (it) this.queueVerify(it.key);
-      } else if (k === "Enter") {
-        const it = items[s.qSel];
-        if (it) {
+      // The queue is a document picker — J/K move the cursor over documents
+      // that still need review, Enter opens the selected one in the workspace.
+      const docs = this.reviewDocsList();
+      if (k === "j" || k === "J") this.setState({ reviewSel: Math.min(docs.length - 1, s.reviewSel + 1) });
+      else if (k === "k" || k === "K") this.setState({ reviewSel: Math.max(0, s.reviewSel - 1) });
+      else if (k === "Enter") {
+        const d = docs[s.reviewSel];
+        if (d) {
           e.preventDefault();
-          this.queueFix(it.key);
+          this.openDocument(d.id);
         }
       }
     }
@@ -1309,7 +1496,54 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const r = el.getBoundingClientRect();
     return { x: ((e.clientX - r.left) / r.width) * this.docW(), y: ((e.clientY - r.top) / r.height) * this.docH() };
   }
+  // Ctrl+drag pans from ANY tool — the natural counterpart to ctrl+scroll =
+  // zoom (onCanvasWheel above). Same 1:1 scroll-delta math the dedicated Pan
+  // tool itself uses (onSvgDown's "pan" branch below) — factored out so both
+  // paths share one implementation instead of duplicating the drag math.
+  panFrom(e: { clientX: number; clientY: number }) {
+    const el = this.wrapRef.current;
+    if (!el) return;
+    const sx0 = e.clientX,
+      sy0 = e.clientY,
+      l = el.scrollLeft,
+      t = el.scrollTop;
+    const mv = (ev: MouseEvent) => {
+      el.scrollLeft = l - (ev.clientX - sx0);
+      el.scrollTop = t - (ev.clientY - sy0);
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
+  }
+  // Shared drag lifecycle for every OTHER canvas mouse-drag interaction —
+  // add/lasso/measure/balloon-move/reorder-draw/reorder-resize/reorder-split
+  // all repeated this exact add-listener-pair/remove-listener-pair shape
+  // (panFrom above is its own separate thing — screen-space scroll delta,
+  // not doc-space drag state, so it doesn't share this shape). Mechanical
+  // extraction only: each call site still owns its own start point, live
+  // state updates, and finalize logic via the two callbacks.
+  beginDrag(onMove: (ev: MouseEvent) => void, onEnd: (ev: MouseEvent) => void) {
+    const mv = (ev: MouseEvent) => onMove(ev);
+    const up = (ev: MouseEvent) => {
+      window.removeEventListener("mousemove", mv);
+      window.removeEventListener("mouseup", up);
+      onEnd(ev);
+    };
+    window.addEventListener("mousemove", mv);
+    window.addEventListener("mouseup", up);
+  }
   onSvgDown(e: React.MouseEvent) {
+    // Checked before any tool branch (including reorder mode) so ctrl+drag
+    // always pans, matching ctrl+scroll's own tool-independence. A ctrl+drag
+    // that starts ON a balloon reaches here too — see balDown's matching
+    // early-return, which lets it bubble up instead of moving the balloon.
+    if (e.ctrlKey) {
+      this.panFrom(e);
+      return;
+    }
     const s = this.state;
     if (resolveCanvasAction(s.reorderMode, s.tool) === "reorder") {
       this.onReorderSvgDown(e);
@@ -1322,23 +1556,21 @@ export default class Vernier extends React.Component<VernierProps, S> {
       let ex = p.x,
         ey = p.y;
       this.setState({ addBox: { x1: p.x, y1: p.y, x2: p.x, y2: p.y } });
-      const mv = (ev: MouseEvent) => {
-        const q = this.svgPt(ev);
-        ex = q.x;
-        ey = q.y;
-        this.setState({ addBox: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
-      };
-      const up = () => {
-        window.removeEventListener("mousemove", mv);
-        window.removeEventListener("mouseup", up);
-        this.setState({ addBox: null });
-        const A = { x1: p.x, y1: p.y, x2: ex, y2: ey };
-        // Tiny drag == a click: fall back to a default-placed balloon.
-        if (Math.abs(A.x2 - A.x1) < 8 && Math.abs(A.y2 - A.y1) < 8) this.addAt(A.x1, A.y1);
-        else this.addRegion(A);
-      };
-      window.addEventListener("mousemove", mv);
-      window.addEventListener("mouseup", up);
+      this.beginDrag(
+        (ev) => {
+          const q = this.svgPt(ev);
+          ex = q.x;
+          ey = q.y;
+          this.setState({ addBox: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+        },
+        () => {
+          this.setState({ addBox: null });
+          const A = { x1: p.x, y1: p.y, x2: ex, y2: ey };
+          // Tiny drag == a click: fall back to a default-placed balloon.
+          if (Math.abs(A.x2 - A.x1) < 8 && Math.abs(A.y2 - A.y1) < 8) this.addAt(A.x1, A.y1);
+          else this.addRegion(A);
+        },
+      );
       return;
     }
     if (s.tool === "measure" || s.tool === "lasso") {
@@ -1352,53 +1584,45 @@ export default class Vernier extends React.Component<VernierProps, S> {
       const st = { x1: p.x, y1: p.y, x2: p.x, y2: p.y };
       if (key === "measure") this.setState({ measure: st });
       else this.setState({ lasso: st });
-      const mv = (ev: MouseEvent) => {
-        const q = this.svgPt(ev);
-        ex = q.x;
-        ey = q.y;
-        const cur = { x1: p.x, y1: p.y, x2: q.x, y2: q.y };
-        if (key === "measure") this.setState({ measure: cur });
-        else this.setState({ lasso: cur });
-      };
-      const up = () => {
-        window.removeEventListener("mousemove", mv);
-        window.removeEventListener("mouseup", up);
-        if (key === "lasso") {
-          const x1 = Math.min(p.x, ex),
-            x2 = Math.max(p.x, ex),
-            y1 = Math.min(p.y, ey),
-            y2 = Math.max(p.y, ey);
-          const ids = this.state.chars
-            .filter((c) => c.sheet === this.state.sheet && c.box[0] < x2 && c.box[0] + c.box[2] > x1 && c.box[1] < y2 && c.box[1] + c.box[3] > y1)
-            .map((c) => c.id);
-          this.setState({ lasso: null, multi: ids, selId: ids[0] || null, tool: "select" });
-          if (ids.length) this.toast(ids.length + " SELECTED — V VERIFIES ALL");
-        } else {
-          clearTimeout(this.measT);
-          this.measT = setTimeout(() => this.setState({ measure: null }), 2600);
-        }
-      };
-      window.addEventListener("mousemove", mv);
-      window.addEventListener("mouseup", up);
+      this.beginDrag(
+        (ev) => {
+          const q = this.svgPt(ev);
+          ex = q.x;
+          ey = q.y;
+          const cur = { x1: p.x, y1: p.y, x2: q.x, y2: q.y };
+          if (key === "measure") this.setState({ measure: cur });
+          else this.setState({ lasso: cur });
+        },
+        (ev) => {
+          if (key === "lasso") {
+            const x1 = Math.min(p.x, ex),
+              x2 = Math.max(p.x, ex),
+              y1 = Math.min(p.y, ey),
+              y2 = Math.max(p.y, ey);
+            // A tiny drag is a click, not a real lasso — same drag/click
+            // threshold the "add" tool branch above already uses. Just
+            // deselect, no popup.
+            if (x2 - x1 < 8 && y2 - y1 < 8) {
+              this.setState({ lasso: null, selId: null, multi: [] });
+              return;
+            }
+            const ids = this.state.chars
+              .filter((c) => c.sheet === this.state.sheet && c.box[0] < x2 && c.box[0] + c.box[2] > x1 && c.box[1] < y2 && c.box[1] + c.box[3] > y1)
+              .map((c) => c.id);
+            // Freeze `lasso` at its final rect instead of nulling it —
+            // buildOverlay renders it as the dashed box, kept visible while
+            // the user picks Select vs. Research & Balloon (see lassoChoice).
+            this.setState({ lasso: { x1, y1, x2, y2 }, lassoChoice: { ids, clientX: ev.clientX, clientY: ev.clientY } });
+          } else {
+            clearTimeout(this.measT);
+            this.measT = setTimeout(() => this.setState({ measure: null }), 2600);
+          }
+        },
+      );
       return;
     }
     if (s.tool === "pan") {
-      const el = this.wrapRef.current;
-      if (!el) return;
-      const sx0 = e.clientX,
-        sy = e.clientY,
-        l = el.scrollLeft,
-        t = el.scrollTop;
-      const mv = (ev: MouseEvent) => {
-        el.scrollLeft = l - (ev.clientX - sx0);
-        el.scrollTop = t - (ev.clientY - sy);
-      };
-      const up = () => {
-        window.removeEventListener("mousemove", mv);
-        window.removeEventListener("mouseup", up);
-      };
-      window.addEventListener("mousemove", mv);
-      window.addEventListener("mouseup", up);
+      this.panFrom(e);
       return;
     }
     this.setState({ selId: null, multi: [] });
@@ -1415,21 +1639,19 @@ export default class Vernier extends React.Component<VernierProps, S> {
     let ex = p.x,
       ey = p.y;
     this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: p.x, y2: p.y }, reorderDragViewId: null });
-    const mv = (ev: MouseEvent) => {
-      const q = this.svgPt(ev);
-      ex = q.x;
-      ey = q.y;
-      this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
-    };
-    const up = () => {
-      window.removeEventListener("mousemove", mv);
-      window.removeEventListener("mouseup", up);
-      this.setState({ reorderDrag: null });
-      if (Math.abs(ex - p.x) < 8 || Math.abs(ey - p.y) < 8) return; // tiny drag, ignore
-      this.drawView({ x1: p.x, y1: p.y, x2: ex, y2: ey });
-    };
-    window.addEventListener("mousemove", mv);
-    window.addEventListener("mouseup", up);
+    this.beginDrag(
+      (ev) => {
+        const q = this.svgPt(ev);
+        ex = q.x;
+        ey = q.y;
+        this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+      },
+      () => {
+        this.setState({ reorderDrag: null });
+        if (Math.abs(ex - p.x) < 8 || Math.abs(ey - p.y) < 8) return; // tiny drag, ignore
+        this.drawView({ x1: p.x, y1: p.y, x2: ex, y2: ey });
+      },
+    );
   }
   // A container's own mousedown while in reorder mode — routes to whichever
   // sub-tool is active. "draw" (the default) falls through to the original
@@ -1506,22 +1728,67 @@ export default class Vernier extends React.Component<VernierProps, S> {
     let ex = p.x,
       ey = p.y;
     this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: p.x, y2: p.y }, reorderDragViewId: v.id });
-    const mv = (ev: MouseEvent) => {
-      const q = this.svgPt(ev);
-      ex = q.x;
-      ey = q.y;
-      this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+    this.beginDrag(
+      (ev) => {
+        const q = this.svgPt(ev);
+        ex = q.x;
+        ey = q.y;
+        this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+      },
+      () => {
+        this.setState({ reorderDrag: null, reorderDragViewId: null });
+        const bbox = { x0: Math.min(p.x, ex), y0: Math.min(p.y, ey), x1: Math.max(p.x, ex), y1: Math.max(p.y, ey) };
+        if (bbox.x1 - bbox.x0 < 8 || bbox.y1 - bbox.y0 < 8) return;
+        this.resizeView(v.id, bbox);
+      },
+    );
+  }
+  // Corner/edge grab handles for the Resize tool — nudge ONE side of a
+  // container while the opposite side stays anchored, instead of
+  // startResizeView's "click anywhere, redraw the whole box" behavior above
+  // (still the right tool when auto-detection is way off; handles are for
+  // the common case where it's close and just needs a corner nudged). Reuses
+  // the same reorderDrag/resizeView plumbing as startResizeView — a handle
+  // drag is just a resize drag whose anchor point is the box's OPPOSITE
+  // corner/edge instead of wherever the mouse happened to click.
+  // n/s handles only move y (x pinned to the box's existing x0/x1); e/w only
+  // move x (y pinned). Encoded as two diagonal points so the existing
+  // reorderDrag preview rendering (buildOverlay, "live preview of an
+  // in-progress drag") needs no changes to support handles.
+  startResizeHandle(v: S["views"][number], handle: "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w", e: React.MouseEvent) {
+    e.stopPropagation();
+    const b = v.bbox;
+    const pinX = handle === "n" || handle === "s"; // x never changes for a pure north/south edge drag
+    const pinY = handle === "e" || handle === "w"; // y never changes for a pure east/west edge drag
+    // Anchor point: the corner/edge that must stay put while this handle moves.
+    const anchors: Record<typeof handle, { x1: number; y1: number }> = {
+      nw: { x1: b.x1, y1: b.y1 },
+      ne: { x1: b.x0, y1: b.y1 },
+      sw: { x1: b.x1, y1: b.y0 },
+      se: { x1: b.x0, y1: b.y0 },
+      n: { x1: b.x0, y1: b.y1 },
+      s: { x1: b.x0, y1: b.y0 },
+      w: { x1: b.x1, y1: b.y0 },
+      e: { x1: b.x0, y1: b.y0 },
     };
-    const up = () => {
-      window.removeEventListener("mousemove", mv);
-      window.removeEventListener("mouseup", up);
-      this.setState({ reorderDrag: null, reorderDragViewId: null });
-      const bbox = { x0: Math.min(p.x, ex), y0: Math.min(p.y, ey), x1: Math.max(p.x, ex), y1: Math.max(p.y, ey) };
-      if (bbox.x1 - bbox.x0 < 8 || bbox.y1 - bbox.y0 < 8) return;
-      this.resizeView(v.id, bbox);
-    };
-    window.addEventListener("mousemove", mv);
-    window.addEventListener("mouseup", up);
+    const { x1, y1 } = anchors[handle];
+    let x2 = x1,
+      y2 = y1;
+    this.setState({ reorderDrag: { x1, y1, x2, y2 }, reorderDragViewId: v.id });
+    this.beginDrag(
+      (ev) => {
+        const q = this.svgPt(ev);
+        x2 = pinX ? b.x1 : q.x;
+        y2 = pinY ? b.y1 : q.y;
+        this.setState({ reorderDrag: { x1, y1, x2, y2 } });
+      },
+      () => {
+        this.setState({ reorderDrag: null, reorderDragViewId: null });
+        const bbox = { x0: Math.min(x1, x2), y0: Math.min(y1, y2), x1: Math.max(x1, x2), y1: Math.max(y1, y2) };
+        if (bbox.x1 - bbox.x0 < 8 || bbox.y1 - bbox.y0 < 8) return;
+        this.resizeView(v.id, bbox);
+      },
+    );
   }
   // Bisects a view along whichever axis the drag is closer to (a mostly-
   // vertical drag draws a horizontal cut, and vice versa) — deletes the
@@ -1552,60 +1819,58 @@ export default class Vernier extends React.Component<VernierProps, S> {
     let ex = p.x,
       ey = p.y;
     this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: p.x, y2: p.y }, reorderDragViewId: v.id });
-    const mv = (ev: MouseEvent) => {
-      const q = this.svgPt(ev);
-      ex = q.x;
-      ey = q.y;
-      this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
-    };
-    const up = () => {
-      window.removeEventListener("mousemove", mv);
-      window.removeEventListener("mouseup", up);
-      this.setState({ reorderDrag: null, reorderDragViewId: null });
-      this.splitView(v, { x1: p.x, y1: p.y, x2: ex, y2: ey });
-    };
-    window.addEventListener("mousemove", mv);
-    window.addEventListener("mouseup", up);
+    this.beginDrag(
+      (ev) => {
+        const q = this.svgPt(ev);
+        ex = q.x;
+        ey = q.y;
+        this.setState({ reorderDrag: { x1: p.x, y1: p.y, x2: q.x, y2: q.y } });
+      },
+      () => {
+        this.setState({ reorderDrag: null, reorderDragViewId: null });
+        this.splitView(v, { x1: p.x, y1: p.y, x2: ex, y2: ey });
+      },
+    );
   }
   balDown(c: Char, e: React.MouseEvent) {
-    // Per-balloon drag/select is select-tool behavior only. Every other tool
-    // (lasso, measure, add, pan) needs its own canvas-level drag to start from
-    // this same point — including when the drag begins on top of a balloon,
-    // which is the natural way to start a lasso around a cluster. Without this
-    // gate, stopPropagation() below silently swallowed the mousedown before it
-    // ever reached the <svg>'s onSvgDown, so lasso (and pan/measure/add) did
-    // nothing whenever the drag started on a balloon.
-    if (this.state.tool !== "select") return;
+    // Per-balloon drag/select is select-tool behavior only (and only when NOT
+    // ctrl-held — ctrl+drag always pans, even one that starts on a balloon).
+    // Every other tool (lasso, measure, add, pan) needs its own canvas-level
+    // drag to start from this same point — including when the drag begins on
+    // top of a balloon, which is the natural way to start a lasso around a
+    // cluster. Without this gate, stopPropagation() below silently swallowed
+    // the mousedown before it ever reached the <svg>'s onSvgDown, so lasso
+    // (and pan/measure/add/ctrl-pan) did nothing whenever the drag started on
+    // a balloon.
+    if (e.ctrlKey || this.state.tool !== "select") return;
     e.stopPropagation();
     e.preventDefault();
     const start = this.svgPt(e);
     const orig = [c.bal[0], c.bal[1]];
     let moved = false;
-    const mv = (ev: MouseEvent) => {
-      const p = this.svgPt(ev);
-      const dx = p.x - start.x,
-        dy = p.y - start.y;
-      if (!moved && Math.hypot(dx, dy) > 4) {
-        moved = true;
-        this.pushUndo();
-      }
-      if (moved) {
-        const chars = this.state.chars.map((x) => (x.id === c.id ? Object.assign({}, x, { bal: [Math.round(orig[0] + dx), Math.round(orig[1] + dy)] }) : x));
-        this.setState({ chars });
-      }
-    };
-    const up = () => {
-      window.removeEventListener("mousemove", mv);
-      window.removeEventListener("mouseup", up);
-      if (!moved) this.selectChar(c.id);
-      else {
-        this.setState({ saved: this.nowStamp() });
-        const cur = this.state.chars.find((x) => x.id === c.id);
-        if (cur) this.apiSend(`/api/characteristics/${c.id}`, "PATCH", { action: "move", balX: cur.bal[0], balY: cur.bal[1] });
-      }
-    };
-    window.addEventListener("mousemove", mv);
-    window.addEventListener("mouseup", up);
+    this.beginDrag(
+      (ev) => {
+        const p = this.svgPt(ev);
+        const dx = p.x - start.x,
+          dy = p.y - start.y;
+        if (!moved && Math.hypot(dx, dy) > 4) {
+          moved = true;
+          this.pushUndo();
+        }
+        if (moved) {
+          const chars = this.state.chars.map((x) => (x.id === c.id ? Object.assign({}, x, { bal: [Math.round(orig[0] + dx), Math.round(orig[1] + dy)] }) : x));
+          this.setState({ chars });
+        }
+      },
+      () => {
+        if (!moved) this.selectChar(c.id);
+        else {
+          this.setState({ saved: this.nowStamp() });
+          const cur = this.state.chars.find((x) => x.id === c.id);
+          if (cur) this.apiSend(`/api/characteristics/${c.id}`, "PATCH", { action: "move", balX: cur.bal[0], balY: cur.bal[1] });
+        }
+      },
+    );
   }
 
   hexPts(cx: number, cy: number, r: number) {
@@ -1626,9 +1891,16 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const R = opts.r || this.balR();
     let list = s.chars.filter((c) => c.sheet === (opts.sheet || s.sheet));
     // The MATCHES ONLY view filter applies to the canvas too, so the drawing and
-    // the panel agree. Exports pass static:true and are never filtered — a view
-    // preference must not silently change the delivered artifact.
+    // the panel agree. Exports pass static:true and are never filtered by it — a
+    // transient search query must not silently change the delivered artifact.
     if (!opts.static && this.searchFilterOn()) list = list.filter((c) => this.charMatches(c));
+    // The EXTRACT category filter is different from search: it's a deliberate
+    // curation of which characteristic types matter, not a transient "what am
+    // I looking at" state — so unlike search, it DOES apply in static mode too
+    // (2026-08-15, on explicit user request), keeping this export-preview
+    // overlay honest about what the server will actually deliver (the API
+    // route applies the identical categoryOf() filter — see exports/route.ts).
+    list = list.filter((c) => this.categoryVisible(c));
     // The scope selector is exclusive, like the BALLOONS/BOXES/RAW OCR view
     // toggle: picking "table" or "title" shows THAT region only, not balloons
     // dimmed underneath it. reorderMode is the same idea — while arranging
@@ -1756,10 +2028,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
             height: b.y1 - b.y0 + 12,
             rx: 4,
             fill: stroke,
-            fillOpacity: sel ? 0.09 : hov ? 0.05 : 0.02,
+            fillOpacity: sel ? 0.14 : hov ? 0.09 : 0.06,
             stroke,
             strokeWidth: sel ? 2.4 : 1.4,
-            strokeOpacity: sel ? 1 : hov ? 0.8 : 0.55,
+            strokeOpacity: sel ? 1 : hov ? 0.85 : 0.7,
             strokeDasharray: dash,
           }),
           // Cluster/whitespace/manual views have no caption — a raw `null`
@@ -1784,6 +2056,41 @@ export default class Vernier extends React.Component<VernierProps, S> {
             kids,
           ),
         );
+        // Resize tool: corner + edge grab handles for nudging one side of
+        // an approximately-right box (see startResizeHandle) — additive to
+        // the existing "click the container body, redraw the whole box"
+        // behavior above (still onViewContainerDown -> startResizeView, the
+        // right move when the box is way off, not just slightly off).
+        if (s.reorderTool === "resize") {
+          const HS = 5; // handle half-size, px
+          const handles: { key: "nw" | "ne" | "sw" | "se" | "n" | "s" | "e" | "w"; x: number; y: number; cursor: string }[] = [
+            { key: "nw", x: b.x0, y: b.y0, cursor: "nwse-resize" },
+            { key: "ne", x: b.x1, y: b.y0, cursor: "nesw-resize" },
+            { key: "sw", x: b.x0, y: b.y1, cursor: "nesw-resize" },
+            { key: "se", x: b.x1, y: b.y1, cursor: "nwse-resize" },
+            { key: "n", x: (b.x0 + b.x1) / 2, y: b.y0, cursor: "ns-resize" },
+            { key: "s", x: (b.x0 + b.x1) / 2, y: b.y1, cursor: "ns-resize" },
+            { key: "w", x: b.x0, y: (b.y0 + b.y1) / 2, cursor: "ew-resize" },
+            { key: "e", x: b.x1, y: (b.y0 + b.y1) / 2, cursor: "ew-resize" },
+          ];
+          handles.forEach((h) =>
+            els.push(
+              E("rect", {
+                key: "h" + v.id + h.key,
+                x: h.x - HS,
+                y: h.y - HS,
+                width: HS * 2,
+                height: HS * 2,
+                rx: 1.5,
+                fill: "#FFFFFF",
+                stroke,
+                strokeWidth: 1.6,
+                style: { cursor: h.cursor },
+                onMouseDown: (e: React.MouseEvent) => this.startResizeHandle(v, h.key, e),
+              }),
+            ),
+          );
+        }
       });
       // Live preview of an in-progress Draw/Resize/Split drag.
       if (s.reorderDrag) {
@@ -1809,90 +2116,17 @@ export default class Vernier extends React.Component<VernierProps, S> {
     return E("g", { key: "ov" }, els);
   }
 
-  queueItems() {
-    const s = this.state;
-    const ad = s.activeDoc;
-    // The sample doc's crop preview reuses its own baked-in `#sheet-N` SVG
-    // defs (via <use>) — those never existed for a real upload, which
-    // instead crops from its actual per-sheet raster image (via <image>,
-    // same mechanism the main canvas already uses). A real multi-sheet doc's
-    // queue can span several sheets at once, so each item needs ITS OWN
-    // sheet's image + dims, not just whichever sheet happens to be open.
-    const isSample = !ad || ad.isSample;
-    const workSheets = ad?.sheets || 1;
-    const spw = s.chars
-      .filter((c) => this.needs(c))
-      .sort((a, b) => a.conf - b.conf)
-      .map((c) => {
-        const page = ad?.pages.find((p) => p.page === c.sheet);
-        return {
-          key: "s:" + c.id,
-          id: c.id,
-          vb: c.box[0] - 52 + " " + (c.box[1] - 38) + " " + (c.box[2] + 104) + " " + (c.box[3] + 76),
-          isSample,
-          ref: isSample ? "#sheet-" + c.sheet : "",
-          imgHref: !isSample && ad ? `/api/documents/${ad.id}/image?page=${c.sheet}` : "",
-          imgW: page?.imageW || ad?.imageW || 1400,
-          imgH: page?.imageH || ad?.imageH || 950,
-          doc: ad?.drgNo || "SPW-2214-A",
-          zone: c.zone + (workSheets > 1 ? ` · S${c.sheet}` : ""),
-          type: c.type,
-          val: c.raw && c.conf < 0.8 ? c.raw : this.disp(c),
-          mismatch: !!(c.raw && c.conf < 0.8),
-          conf: c.conf,
-          isPh: false,
-        };
-      });
-    // Review queue = the loaded document's low-confidence characteristics.
-    return spw;
-  }
-  queueVerify(key: string) {
-    const [kind, id] = key.split(":");
-    if (kind === "s") {
-      this.mut(
-        (chars) => {
-          const c = chars.find((x) => x.id === id);
-          if (c) c.st = "verified";
-        },
-        { cleared: this.state.cleared + 1, qSel: Math.max(0, Math.min(this.state.qSel, this.queueItems().length - 2)) },
-      );
-      this.apiSend(`/api/characteristics/${id}`, "PATCH", { action: "setStatus", st: "verified" });
-    } else {
-      this.pushUndo();
-      const rgx = this.state.rgx.map((r) => (r.id === id ? Object.assign({}, r, { st: "verified" }) : r));
-      this.setState({ rgx, cleared: this.state.cleared + 1, saved: this.nowStamp(), qSel: Math.max(0, Math.min(this.state.qSel, this.queueItems().length - 2)) });
-      this.apiSend(`/api/review/${id}`, "PATCH", { action: "verify" });
-    }
-  }
-  queueFix(key: string) {
-    const it = this.queueItems().find((q) => q.key === key);
-    if (!it) return;
-    this.setState({ qEditKey: key, qVal: it.val });
-  }
-  queueCommit() {
-    const s = this.state;
-    if (!s.qEditKey) return;
-    const [kind, id] = s.qEditKey.split(":");
-    if (kind === "s") {
-      this.mut(
-        (chars) => {
-          const c = chars.find((x) => x.id === id);
-          if (c) {
-            c.disp = s.qVal;
-            delete c.raw;
-            c.st = "edited";
-          }
-        },
-        { qEditKey: null, cleared: s.cleared + 1 },
-      );
-      this.apiSend(`/api/characteristics/${id}`, "PATCH", { action: "edit", disp: s.qVal });
-    } else {
-      this.pushUndo();
-      const rgx = s.rgx.map((r) => (r.id === id ? Object.assign({}, r, { val: s.qVal, st: "edited" }) : r));
-      this.setState({ rgx, qEditKey: null, cleared: s.cleared + 1, saved: this.nowStamp() });
-      this.apiSend(`/api/review/${id}`, "PATCH", { action: "edit", val: s.qVal });
-    }
-    this.toast("CORRECTION SAVED — FEEDS MODEL TRAINING");
+  // Review Queue = documents with unresolved low-confidence reads, not a
+  // flattened cross-document list of individual balloons — clicking a
+  // document opens the real workspace, where it's actually reviewed/resolved
+  // (the panel there already has its own per-characteristic verify/edit UI).
+  // `needsReview` comes from the server (bootstrap.ts groups Characteristic
+  // by documentId with the same st:"auto"+conf<0.95 predicate as needs(c)),
+  // so this reflects EVERY document, not just whichever one is loaded.
+  reviewDocsList() {
+    return (this.state.docsData || [])
+      .filter((d: any) => (d.needsReview || 0) > 0)
+      .sort((a: any, b: any) => (b.needsReview || 0) - (a.needsReview || 0));
   }
 
   palItems() {
@@ -1935,7 +2169,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
 
   openUpload() {
     clearInterval(this.upT);
-    this.setState({ upOpen: true, upFiles: [], upStage: -1, upPhase: "empty", upAnalysis: null, upMethod: "vector", upErr: null });
+    this.setState({ upOpen: true, upFiles: [], upStage: -1, upPhase: "empty", upAnalysis: null, upMethod: "vector", upErr: null, paywallMsg: null });
   }
   closeUpload() {
     clearInterval(this.upT);
@@ -1951,6 +2185,30 @@ export default class Vernier extends React.Component<VernierProps, S> {
     const id = this.upDoc;
     this.closeUpload();
     if (id) fetch(`/api/documents/${id}`, { method: "DELETE" }).catch(() => {});
+  }
+  // Documents list's ⋯ → Remove opens the confirm dialog first — deleting a
+  // real extracted document is irreversible (widened 2026-08-26, see
+  // PLAN.md), so it's never a single click. `no` (drgNo) is just for the
+  // dialog's own copy ("Delete SC4-...?"), not sent to the server.
+  confirmDeleteDocument(id: string, no: string) {
+    this.setState({ docMenuOpenId: null, docDeleteId: id, docDeleteLabel: no });
+  }
+  closeDeleteDocument() {
+    this.setState({ docDeleteId: null, docDeleteLabel: "" });
+  }
+  // The actual delete, only ever reached via the confirm dialog's own
+  // button. `force=1` is what lets this remove any status, not just
+  // queue/fail — see the route's own comment for why that flag exists
+  // (cancelUpload()'s unconfirmed fire-and-forget must stay narrow).
+  removeDocument(id: string) {
+    this.setState({ docDeleteId: null, docDeleteLabel: "" });
+    fetch(`/api/documents/${id}?force=1`, { method: "DELETE" })
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .then(() => {
+        this.toast("DOCUMENT DELETED");
+        this.loadData();
+      })
+      .catch(() => this.toast("COULD NOT DELETE — TRY AGAIN"));
   }
   // A "fail" row's only path forward used to be re-uploading from scratch.
   // The original analyze pass (pages/thumbs) isn't persisted — only
@@ -2004,7 +2262,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
     fetch(`/api/documents/${id}/extract`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ method }),
+      // scope: the same TEXT opt-in every recheck trigger already sends —
+      // without it the FIRST extraction had no text path at all and TXT only
+      // ever appeared after a recheck (see recheck/route.ts's scope comment).
+      body: JSON.stringify({ method, scope: this.wantTextScope() }),
     })
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
       .then((d) => {
@@ -2013,7 +2274,39 @@ export default class Vernier extends React.Component<VernierProps, S> {
         this.pollJob();
         this.track("extract_started", method);
       })
-      .catch(() => this.setState({ upPhase: "failed", upErr: "Could not start extraction." }));
+      .catch(async (r) => {
+        if (r instanceof Response && r.status === 402) {
+          const body = await r.json().catch(() => ({}));
+          this.setState({ upPhase: "paywall", paywallMsg: body.error || "Your free documents are used up — subscribe to keep extracting." });
+          return;
+        }
+        this.setState({ upPhase: "failed", upErr: "Could not start extraction." });
+      });
+  }
+  // Redirects to a real Stripe Checkout session for the (currently single)
+  // active subscription plan. See src/app/api/subscribe/checkout/route.ts.
+  startCheckout() {
+    this.apiGet("/api/subscribe/plans")
+      .then((plans) => {
+        const plan = Array.isArray(plans) ? plans[0] : null;
+        if (!plan) throw new Error("no plan");
+        return fetch("/api/subscribe/checkout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ planId: plan.id }) });
+      })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.url) window.location.href = d.url;
+      })
+      .catch(() => {});
+  }
+  // Self-service cancel/payment-method management for an already-subscribed
+  // self-serve customer — the one cancellation path this feature promises.
+  manageBilling() {
+    fetch("/api/subscribe/portal", { method: "POST" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.url) window.location.href = d.url;
+      })
+      .catch(() => {});
   }
   pollJob() {
     clearInterval(this.upT);
@@ -2065,8 +2358,16 @@ export default class Vernier extends React.Component<VernierProps, S> {
     // selection can't ride along and mislabel a non-image export.
     const applicable = tpl === "pdf" && !!this.state.activeDoc?.hasImage;
     const balloons = applicable ? this.state.expBalloons : true;
+    // The EXTRACT category filter (DIMENSION/HOLE/GDT/TAG/SEC) now travels
+    // with the export request, same wiring as `balloons` above — 2026-08-15,
+    // reversing the earlier "a view preference must never silently change
+    // the delivered artifact" rule (see buildOverlay's own comment) on
+    // explicit user instruction: the whole point of curating what's selected
+    // is to control what ships in the file. Empty array = no filter (every
+    // category), matching categoryVisible()'s own semantics server-side.
+    const extractCats = this.state.extractCats;
     this.toast("GENERATING EXPORT…");
-    fetch("/api/exports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tpl, documentId, balloons }) })
+    fetch("/api/exports", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tpl, documentId, balloons, extractCats }) })
       .then((r) => r.json())
       .then((rec) => {
         if (!rec || !rec.file) throw new Error("no export");
@@ -2100,11 +2401,10 @@ export default class Vernier extends React.Component<VernierProps, S> {
       fail: ["var(--fail-wash)", "var(--fail)"],
       queue: ["var(--wash)", "var(--ink2)"],
     };
-    // Offline fallback (before bootstrap resolves) = just the demo row. Once bootstrap
-    // returns, docsData drives the list (demo alone, or only the user's uploads).
-    const base: any[] = this.state.docsData ?? [
-      { no: "SPW-2214-A", t: "Bearing Housing Flange", v: "Shakti Precision Works", sh: "2", ch: "16", st: "review", stTxt: "NEEDS REVIEW · 7", rev: "A. Iyer", up: "2 min ago", live: true },
-    ];
+    // Offline fallback (before bootstrap resolves) — genuinely empty, not the
+    // seeded sample document standing in for real content while loading. Once
+    // bootstrap returns, docsData drives the list (only the user's own uploads).
+    const base: any[] = this.state.docsData ?? [];
     const { docFStatus, docFVendor, docFReviewer } = this.state;
     const searched = base.filter((d: any) => !q || d.no.toLowerCase().indexOf(q) >= 0 || d.t.toLowerCase().indexOf(q) >= 0 || d.v.toLowerCase().indexOf(q) >= 0);
     // Options reflect the search text (faceted-browse convention) but not the
@@ -2124,6 +2424,26 @@ export default class Vernier extends React.Component<VernierProps, S> {
         // Unguarded, an unknown status crashes the whole documents list.
         pillBg: (pill[d.st] || pill.queue)[0],
         pillC: (pill[d.st] || pill.queue)[1],
+        // Every real document (including already-extracted ones, widened
+        // 2026-08-26) is removable from this menu now — the destructive
+        // confirm dialog (docDeleteId) is the real safety gate, not hiding
+        // the button. Only the offline/demo fallback row (no `id`) has
+        // nothing to delete.
+        canRemove: !!d.id,
+        menuOpenHere: this.state.docMenuOpenId === d.id,
+        menuOpen: (e: any) => {
+          e.stopPropagation(); // sits inside the row's own onClick=open
+          const r = e.currentTarget.getBoundingClientRect();
+          if (this.state.docMenuOpenId === d.id) {
+            this.setState({ docMenuOpenId: null });
+          } else {
+            this.setState({ docMenuOpenId: d.id, docMenuAt: { x: r.right, y: r.bottom + 4 } });
+          }
+        },
+        remove: (e: any) => {
+          e.stopPropagation();
+          if (d.id) this.confirmDeleteDocument(d.id, d.no);
+        },
         open: () => {
           if (!d.id) {
             // The offline/demo fallback row above carries no real id — fall
@@ -2178,6 +2498,9 @@ export default class Vernier extends React.Component<VernierProps, S> {
       upIsReview: s.upPhase === "review",
       upIsAnalyzing: s.upPhase === "analyzing",
       upIsFailed: s.upPhase === "failed",
+      upIsPaywalled: s.upPhase === "paywall",
+      paywallMsg: s.paywallMsg,
+      startCheckout: this.startCheckout.bind(this),
       upIsRunning: s.upPhase === "running",
       upPages: pages,
       upPageCount: a?.pageCount || 0,
@@ -2213,6 +2536,9 @@ export default class Vernier extends React.Component<VernierProps, S> {
       confirmOcrOpen: s.confirmOcr,
       confirmOcrItems: String(items),
       closeConfirmOcr: () => this.setState({ confirmOcr: false }),
+      howReadInfoOpen: s.howReadInfoOpen,
+      openHowReadInfo: () => this.setState({ howReadInfoOpen: true }),
+      closeHowReadInfo: () => this.setState({ howReadInfoOpen: false }),
       overrideOcr: () => this.startExtract(),
       // A queued shell exists on the server the moment we analyze, and a real
       // extraction job is running once the method is confirmed — an
@@ -2394,7 +2720,13 @@ export default class Vernier extends React.Component<VernierProps, S> {
       regionScopeBg[sc] = on ? "var(--ink)" : "var(--panel)";
       regionScopeC[sc] = on ? "var(--panel)" : "var(--ink2)";
     });
-    const titleInfo = s.regionScope === "title" ? this.titleRegionInfo() : { bbox: null, lines: [] };
+    // "Choose what to extract" — multi-select, unlike regionScope's exclusive
+    // tabs above, so build a per-category checked flag instead of one active key.
+    const extractCatOn: any = {};
+    CATEGORIES.forEach((cat) => {
+      extractCatOn[cat] = !s.extractCats.length || s.extractCats.includes(cat);
+    });
+    const titleInfo = s.regionScope === "title" ? this.titleRegionInfo() : { bbox: null, lines: [], fields: {} as TitleFields };
     const viewsLive = this.liveViews();
     const toolBg: any = {},
       toolC: any = {};
@@ -2426,25 +2758,21 @@ export default class Vernier extends React.Component<VernierProps, S> {
       boxes: () => this.setState({ view: "boxes" }),
       raw: () => this.setState({ view: "raw" }),
     };
-    const qItems = this.queueItems();
-    const qRows = qItems.map((q, i) => {
-      const col = q.conf >= 0.8 ? "var(--warn)" : "var(--fail)";
-      const sel = i === s.qSel;
-      return Object.assign({}, q, {
-        conf: q.conf.toFixed(2),
-        confColor: col,
-        confW: Math.round(q.conf * 100),
-        bg: sel ? "var(--blue-wash)" : "var(--panel)",
-        ring: sel ? "0 0 0 2px var(--blue)" : "0 0 0 1px var(--alloy)",
-        valColor: q.mismatch ? "var(--fail)" : "var(--ink)",
-        isEdit: s.qEditKey === q.key,
-        notEdit: s.qEditKey !== q.key,
-        notPh: !q.isPh,
-        verify: () => this.queueVerify(q.key),
-        fix: () => this.queueFix(q.key),
-        sel: () => this.setState({ qSel: i }),
-      });
-    });
+    const reviewDocs = this.reviewDocsList();
+    const reviewTotal = reviewDocs.reduce((n: number, d: any) => n + (d.needsReview || 0), 0);
+    const qRows = reviewDocs.map((d: any, i: number) => ({
+      key: d.id,
+      no: d.no,
+      t: d.t,
+      v: d.v,
+      sh: d.sh,
+      needsReview: d.needsReview,
+      thumbHref: d.hasImage ? `/api/documents/${d.id}/image?page=1` : null,
+      sel: i === s.reviewSel,
+      bg: i === s.reviewSel ? "var(--blue-wash)" : "var(--panel)",
+      ring: i === s.reviewSel ? "0 0 0 2px var(--blue)" : "0 0 0 1px var(--alloy)",
+      open: () => this.openDocument(d.id),
+    }));
     const pItems = this.palItems().map((p, i) => ({
       t: p.t,
       k: p.k,
@@ -2551,7 +2879,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       closePanel: () => this.setState({ panelOpen: false }),
       nav,
       railBg,
-      queueBadge: String(qItems.length),
+      queueBadge: String(reviewTotal),
       openPalette: () => this.setState({ palOpen: true, pq: "", pIdx: 0 }, () => { const el = this.palRef.current; if (el) el.focus(); }),
       isWorkspace: active === "workspace",
       isDashboard: active === "dashboard",
@@ -2578,15 +2906,31 @@ export default class Vernier extends React.Component<VernierProps, S> {
       zoomT: "scale(" + z + ")",
       canvasCursor: s.tool === "pan" ? "grab" : s.tool === "select" ? "default" : "crosshair",
       onSvgDown: (e: React.MouseEvent) => this.onSvgDown(e),
+      // Lasso "Select" vs. "Research & Balloon" popup — see lassoChoice's
+      // comment on the state type + commitLassoSelect/commitLassoResearch/
+      // dismissLassoChoice above.
+      lassoChoice: s.lassoChoice,
+      commitLassoSelect: () => this.commitLassoSelect(),
+      commitLassoResearch: () => this.commitLassoResearch(),
+      dismissLassoChoice: () => this.dismissLassoChoice(),
       docW,
       docH,
       isSampleDoc,
       hasDoc: !!ad,
+      docLoading: s.docLoading,
       canvasImageUrl: ad?.hasImage ? `/api/documents/${ad.id}/image?page=${s.sheet}` : null,
+      // Loading whenever there's an image to show that hasn't finished (or
+      // errored) yet — comparing against imgLoadedUrl means a doc/sheet
+      // switch is automatically "loading" again with no separate reset, and
+      // a cached/already-loaded url doesn't spuriously show the loader.
+      imgLoading: !!ad?.hasImage && s.imgLoadedUrl !== `/api/documents/${ad?.id}/image?page=${s.sheet}`,
+      onImageLoad: () => this.setState({ imgLoadedUrl: `/api/documents/${ad?.id}/image?page=${s.sheet}` }),
+      // A missing/broken image should stop the spinner too, not spin forever.
+      onImageError: () => this.setState({ imgLoadedUrl: `/api/documents/${ad?.id}/image?page=${s.sheet}` }),
       canRecheck: !!(ad && ad.hasImage),
       rechecking: s.rechecking,
-      recheckMissed: () => this.recheck("missed"),
-      recheckFull: () => this.recheck("full"),
+      recheckMissed: () => this.recheck("missed", undefined, this.wantTextScope()),
+      recheckFull: () => this.recheck("full", undefined, this.wantTextScope()),
       ...this.searchVals(),
       ...this.materialsVals(),
       workDrg: ad?.drgNo || "SPW-2214-A",
@@ -2625,8 +2969,14 @@ export default class Vernier extends React.Component<VernierProps, S> {
       },
       regionScopeBg,
       regionScopeC,
+      extractCategories: CATEGORIES,
+      extractCatOn,
+      toggleExtractCat: (cat: string) => this.toggleExtractCat(cat),
       titleWarming: s.regionScope === "title" && s.ocrWarming,
       titleLines: titleInfo.lines,
+      titleFields: titleInfo.fields,
+      titleFieldEntries: Object.entries(titleInfo.fields).filter(([, v]) => !!v) as [string, string][],
+      applyTitleFields: () => this.applyTitleFields(titleInfo.fields),
       reorderMode: s.reorderMode,
       toggleReorderMode: () => this.toggleReorderMode(),
       reorderWarming: s.reorderMode && s.ocrWarming,
@@ -2757,13 +3107,19 @@ export default class Vernier extends React.Component<VernierProps, S> {
       confirmNeeds: String(needsN),
       closeConfirm: () => this.setState({ confirmOpen: false }),
       overrideVerify: () => this.overrideVerify(),
+      docDeleteOpen: !!s.docDeleteId,
+      docDeleteLabel: s.docDeleteLabel,
+      closeDeleteDocument: () => this.closeDeleteDocument(),
+      confirmDeleteDocumentGo: () => {
+        if (s.docDeleteId) this.removeDocument(s.docDeleteId);
+      },
       toastShow: !!s.toast,
       toastMsg: s.toast || "",
       jobs,
       today: this.todayLabel(),
       hasUploads: s.hasUploads,
-      queueCount: String(qItems.length),
-      queueMeta: primaryNo,
+      queueCount: String(reviewTotal),
+      queueMeta: reviewDocs.length ? reviewDocs.length + (reviewDocs.length === 1 ? " DOC" : " DOCS") : "ALL CLEAR",
       accuracy: { docNo: primaryNo, total: s.chars.length, verified: vDone, edited: editedN, avgConf, hasData: s.chars.length > 0 },
       recents: (s.docsData || [])
         .filter((d: any) => d.st === "ok")
@@ -2773,6 +3129,8 @@ export default class Vernier extends React.Component<VernierProps, S> {
       onDocQuery: (e: any) => this.setState({ docQuery: e.target.value }),
       docs: docList.rows,
       docCount: String(docList.rows.length),
+      docMenuAt: s.docMenuAt,
+      closeDocMenu: () => this.setState({ docMenuOpenId: null }),
       docFStatus: s.docFStatus,
       docFVendor: s.docFVendor,
       docFReviewer: s.docFReviewer,
@@ -2782,18 +3140,11 @@ export default class Vernier extends React.Component<VernierProps, S> {
       onDocFReviewer: (e: any) => this.setState({ docFReviewer: e.target.value }),
       clearDocFilters: () => this.setState({ docFStatus: "", docFVendor: "", docFReviewer: "" }),
       qRows,
-      qTotal: String(qItems.length),
+      qTotal: String(reviewTotal),
+      qDocCount: reviewDocs.length,
       qCleared: String(s.cleared),
-      qEmpty: qItems.length === 0,
-      qNotEmpty: qItems.length > 0,
-      qVal: s.qVal,
-      onQVal: (e: any) => this.setState({ qVal: e.target.value }),
-      onQKey: (e: any) => {
-        if (e.key === "Enter") this.queueCommit();
-        else if (e.key === "Escape") this.setState({ qEditKey: null });
-      },
-      qCommit: () => this.queueCommit(),
-      qCancel: () => this.setState({ qEditKey: null }),
+      qEmpty: reviewDocs.length === 0,
+      qNotEmpty: reviewDocs.length > 0,
       tplBg,
       tplBd,
       setTpl,
@@ -2803,6 +3154,11 @@ export default class Vernier extends React.Component<VernierProps, S> {
       prevFai: s.tpl === "fai",
       prevCustom: s.tpl === "custom",
       exportOverlay: effBalloons ? this.buildOverlay({ static: true, sheet: 1, r: 12 }) : null,
+      // Surfaced on the Exports screen so the EXTRACT filter (set back in the
+      // workspace, not visible from here) isn't silently applied — the user
+      // asked to "make sure" it's exported, which means confirmable, not just
+      // functionally wired. Empty string when unfiltered — nothing to show.
+      expCatFilter: s.extractCats.length ? s.extractCats.join(", ") : "",
       expShowBalloonToggle: expToggleOn,
       expBalloonsOn: s.expBalloons,
       balBg,
@@ -2822,6 +3178,8 @@ export default class Vernier extends React.Component<VernierProps, S> {
       sampleBalloon,
       openRfq: () => this.toast("OPENS IN VERNIER RFQ MODULE ↗"),
       team: this.state.teamData || FALLBACK_TEAM,
+      isAccount: this.state.isAccount,
+      manageBilling: this.manageBilling.bind(this),
       onboarded: this.state.onboarded,
       dismissOnboard: () => {
         try {

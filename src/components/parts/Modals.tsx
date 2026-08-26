@@ -70,6 +70,18 @@ export function renderModals(v: any) {
               </div>
             )}
 
+            {/* paywall — free docs used up, subscriptions toggle is on, no active subscription */}
+            {v.upIsPaywalled && (
+              <div style={sx("border:1.5px solid var(--alloy2);border-radius:8px;padding:20px;display:flex;flex-direction:column;gap:10px")} role="alert">
+                <div style={sx("font:600 13px 'Instrument Sans',sans-serif;color:var(--ink)")}>Subscribe to keep extracting</div>
+                <div style={sx("font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>{v.paywallMsg || "Your free documents are used up."}</div>
+                <div style={sx("display:flex;gap:8px;margin-top:2px")}>
+                  <E as="button" onClick={v.startCheckout} s="border:none;background:#F25C05;color:#fff;font:600 12.5px 'Instrument Sans',sans-serif;padding:7px 14px;border-radius:6px;cursor:pointer" h="opacity:0.9">Subscribe →</E>
+                  <E as="button" onClick={v.openUpload} s="border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);font:600 12.5px 'Instrument Sans',sans-serif;padding:7px 14px;border-radius:6px;cursor:pointer" h="background:var(--wash)">Not now</E>
+                </div>
+              </div>
+            )}
+
             {/* review — pages found + how to read them. The decision point. */}
             {v.upIsReview && (
               <div style={sx("display:flex;flex-direction:column;gap:14px;min-height:0;flex:1 1 auto")}>
@@ -108,7 +120,19 @@ export function renderModals(v: any) {
                 )}
 
                 <div style={sx("display:flex;flex-direction:column;gap:7px;flex:0 0 auto")}>
-                  <div style={sx("font:600 10px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:1.2px")}>HOW SHOULD VERNIER READ IT?</div>
+                  <div style={sx("display:flex;align-items:center;gap:5px")}>
+                    <div style={sx("font:600 10px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:1.2px")}>HOW SHOULD VERNIER READ IT?</div>
+                    <E
+                      as="button"
+                      onClick={v.openHowReadInfo}
+                      aria-label="Compare EXACT TEXT and IMAGE RECOGNITION"
+                      title="Compare EXACT TEXT and IMAGE RECOGNITION"
+                      s="border:1px solid var(--alloy2);background:var(--panel);color:var(--ink3);width:15px;height:15px;border-radius:50%;padding:0;cursor:pointer;font:600 9.5px 'IBM Plex Mono',monospace;line-height:13px;display:grid;place-items:center"
+                      h="background:var(--wash);color:var(--ink)"
+                    >
+                      i
+                    </E>
+                  </div>
                   <div style={sx("display:flex;border:1px solid var(--alloy);border-radius:5px;overflow:hidden")} role="group" aria-label="Reading method">
                     <E as="button" onClick={v.setUpMethod.vector} disabled={!v.upCanVector} aria-pressed={v.upMethod === "vector"} title={v.upCanVector ? "Read the text already inside the PDF" : "This file carries no text to read"} s="flex:1;padding:7px 10px;border:none;cursor:pointer;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.5px" f="outline:2px solid var(--blue);outline-offset:-2px" style={{ background: v.upMethodBg.vector, color: v.upMethodC.vector, opacity: v.upCanVector ? 1 : 0.4 }}>EXACT TEXT</E>
                     <E as="button" onClick={v.setUpMethod.ocr} aria-pressed={v.upMethod === "ocr"} title="Re-read the drawing as a picture" s="flex:1;padding:7px 10px;border:none;border-left:1px solid var(--alloy);cursor:pointer;font:600 10px 'IBM Plex Mono',monospace;letter-spacing:0.5px" f="outline:2px solid var(--blue);outline-offset:-2px" style={{ background: v.upMethodBg.ocr, color: v.upMethodC.ocr }}>IMAGE RECOGNITION</E>
@@ -182,6 +206,24 @@ export function renderModals(v: any) {
         </div>
       )}
 
+      {/* documents list's ⋯ → Remove — real extracted documents are
+          irreversibly deletable now (2026-08-26, see PLAN.md), so this is
+          the actual safety gate, not the button being hidden. */}
+      {v.docDeleteOpen && (
+        <div style={sx("position:fixed;inset:0;background:rgba(16,22,27,0.38);z-index:87;display:flex;align-items:center;justify-content:center;animation:fadeIn 0.15s ease")}>
+          <div role="dialog" aria-modal="true" style={sx("width:400px;background:var(--panel);border-radius:10px;box-shadow:0 18px 50px rgba(16,22,27,0.32);border:1px solid var(--alloy);padding:20px 22px")}>
+            <div style={sx("font:600 15px 'Instrument Sans',sans-serif;color:var(--ink);margin-bottom:8px")}>Delete {v.docDeleteLabel}?</div>
+            <div style={sx("font:400 13px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5;margin-bottom:16px")}>
+              This removes the document, its characteristics, views, and uploaded files for good. There is no undo.
+            </div>
+            <div style={sx("display:flex;justify-content:flex-end;gap:10px")}>
+              <E as="button" onClick={v.closeDeleteDocument} s="border:none;background:transparent;color:var(--ink2);font:600 13px 'Instrument Sans',sans-serif;padding:8px 12px;cursor:pointer;border-radius:5px" h="background:var(--wash);color:var(--ink)">Cancel</E>
+              <E as="button" onClick={v.confirmDeleteDocumentGo} s="border:none;background:var(--fail);color:#FFFFFF;font:600 13px 'Instrument Sans',sans-serif;padding:8px 14px;border-radius:6px;cursor:pointer" h="opacity:0.88">Delete</E>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* override: image recognition on a PDF that already carries its text.
           Same idiom as the verify-all override — this is a downgrade with a
           real cost, not a preference, so it names the consequence. */}
@@ -198,6 +240,109 @@ export function renderModals(v: any) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* EXACT TEXT vs IMAGE RECOGNITION — grounded in what the pipeline
+          actually does (pipeline.ts: vector path reads the PDF's own text
+          layer, exact + instant; OCR path is ~5s/sheet via Tesseract and
+          probabilistic, see conf score on each characteristic), not generic
+          textbook claims. */}
+      {v.howReadInfoOpen && (
+        <div onClick={v.closeHowReadInfo} style={sx("position:fixed;inset:0;background:rgba(16,22,27,0.38);z-index:87;display:flex;align-items:center;justify-content:center;padding:24px;animation:fadeIn 0.15s ease")}>
+          <div onClick={v.stopClick} role="dialog" aria-modal="true" aria-label="Reading method comparison" style={sx("width:560px;max-width:92vw;background:var(--panel);border-radius:10px;box-shadow:0 18px 50px rgba(16,22,27,0.32);border:1px solid var(--alloy);padding:20px 22px")}>
+            <div style={sx("display:flex;align-items:center;margin-bottom:14px")}>
+              <span style={sx("font:600 15px 'Instrument Sans',sans-serif;color:var(--ink)")}>EXACT TEXT vs IMAGE RECOGNITION</span>
+              <E as="button" onClick={v.closeHowReadInfo} aria-label="Close" s="margin-left:auto;border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:15px;padding:2px 6px" h="color:var(--ink)">✕</E>
+            </div>
+            <div style={sx("display:grid;grid-template-columns:1fr 1fr;gap:14px")}>
+              <div style={sx("border:1px solid var(--alloy);border-radius:8px;padding:13px 14px")}>
+                <div style={sx("font:600 11px 'IBM Plex Mono',monospace;color:var(--ink);letter-spacing:0.6px;margin-bottom:9px")}>EXACT TEXT</div>
+                <div style={sx("font:600 9.5px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.4px;margin-bottom:4px")}>PROS</div>
+                <ul style={sx("margin:0 0 11px 0;padding-left:16px;font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>
+                  <li>Reads the PDF&apos;s own embedded text — exact values, no misreads</li>
+                  <li>Instant — no OCR pass to wait for</li>
+                  <li>Every characteristic comes back high-confidence</li>
+                </ul>
+                <div style={sx("font:600 9.5px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.4px;margin-bottom:4px")}>CONS</div>
+                <ul style={sx("margin:0;padding-left:16px;font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>
+                  <li>Only works on a digital CAD PDF that carries a real text layer</li>
+                  <li>Unavailable on a scan, photo, or flattened/rasterized PDF</li>
+                </ul>
+              </div>
+              <div style={sx("border:1px solid var(--alloy);border-radius:8px;padding:13px 14px")}>
+                <div style={sx("font:600 11px 'IBM Plex Mono',monospace;color:var(--ink);letter-spacing:0.6px;margin-bottom:9px")}>IMAGE RECOGNITION</div>
+                <div style={sx("font:600 9.5px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.4px;margin-bottom:4px")}>PROS</div>
+                <ul style={sx("margin:0 0 11px 0;padding-left:16px;font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>
+                  <li>Works on anything — scans, photos, PDFs with no text layer</li>
+                  <li>The only option when there&apos;s no digital source file</li>
+                </ul>
+                <div style={sx("font:600 9.5px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.4px;margin-bottom:4px")}>CONS</div>
+                <ul style={sx("margin:0;padding-left:16px;font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);line-height:1.5")}>
+                  <li>About 5 seconds a sheet to read</li>
+                  <li>Probabilistic — some callouts come back misread</li>
+                  <li>Misreads land in the review queue for you to correct by hand</li>
+                </ul>
+              </div>
+            </div>
+            <div style={sx("font:400 11px 'IBM Plex Mono',monospace;color:var(--ink3);margin-top:12px;line-height:1.5")}>
+              Vernier recommends EXACT TEXT whenever a file carries readable text, and falls back to IMAGE RECOGNITION automatically when it doesn&apos;t.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* lasso: Select (existing balloons in the box) vs. Research & Balloon
+          (recheck just this box's OCR text for anything new). A transparent
+          full-screen click-catcher dismisses on outside-click without
+          darkening the canvas — the lasso box itself stays visible behind
+          it (frozen, not cleared, until a choice is made — see Vernier.tsx's
+          lassoChoice comment). Rendered here, NOT inside the canvas tree in
+          Workspace.tsx: the canvas's zoom scale is applied via a `transform`
+          on an ancestor div, and `position:fixed` resolves against the
+          nearest transformed ancestor, not the viewport, if nested inside
+          one — this sits alongside the toast/palette instead, which are
+          already proven to position correctly off the raw clientX/clientY. */}
+      {v.lassoChoice && (
+        <>
+          <div onClick={v.dismissLassoChoice} style={sx("position:fixed;inset:0;z-index:88")} />
+          <div
+            style={{
+              position: "fixed",
+              left: v.lassoChoice.clientX + 10,
+              top: v.lassoChoice.clientY + 10,
+              zIndex: 89,
+              background: "var(--panel)",
+              border: "1px solid var(--alloy)",
+              borderRadius: 8,
+              boxShadow: "0 12px 32px rgba(16,22,27,0.28)",
+              padding: 6,
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+              minWidth: 200,
+            }}
+          >
+            <E
+              as="button"
+              onClick={v.commitLassoSelect}
+              disabled={!v.lassoChoice.ids.length}
+              s="display:flex;align-items:center;justify-content:space-between;gap:14px;border:none;background:transparent;border-radius:6px;padding:8px 10px;cursor:pointer;text-align:left;font:500 13px 'Instrument Sans',sans-serif;color:var(--ink)"
+              h="background:var(--wash)"
+              style={{ opacity: v.lassoChoice.ids.length ? 1 : 0.4, cursor: v.lassoChoice.ids.length ? "pointer" : "default" }}
+            >
+              <span>Select</span>
+              <span style={sx("font:600 10.5px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{v.lassoChoice.ids.length}</span>
+            </E>
+            <E
+              as="button"
+              onClick={v.commitLassoResearch}
+              s="display:flex;align-items:center;gap:10px;border:none;background:transparent;border-radius:6px;padding:8px 10px;cursor:pointer;text-align:left;font:500 13px 'Instrument Sans',sans-serif;color:var(--ink)"
+              h="background:var(--wash)"
+            >
+              Research &amp; Balloon
+            </E>
+          </div>
+        </>
       )}
 
       {/* toast */}

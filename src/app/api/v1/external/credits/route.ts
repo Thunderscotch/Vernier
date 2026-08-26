@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { authenticateExternal } from "@/lib/external-auth";
 import { sweepStaleHolds } from "@/lib/credits";
 
@@ -12,9 +12,11 @@ export async function GET(req: NextRequest) {
 
   await sweepStaleHolds(org.id);
 
-  const [balances, transactions] = await Promise.all([
-    prisma.creditBalance.findMany({ where: { organizationId: org.id } }),
-    prisma.creditTransaction.findMany({ where: { organizationId: org.id }, orderBy: { createdAt: "desc" }, take: 50 }),
+  const [{ data: balances, error: balancesError }, { data: transactions, error: transactionsError }] = await Promise.all([
+    supabaseAdmin.from("CreditBalance").select("*").eq("organizationId", org.id),
+    supabaseAdmin.from("CreditTransaction").select("*").eq("organizationId", org.id).order("createdAt", { ascending: false }).limit(50),
   ]);
-  return NextResponse.json({ balances, transactions });
+  if (balancesError) throw balancesError;
+  if (transactionsError) throw transactionsError;
+  return NextResponse.json({ balances: balances ?? [], transactions: transactions ?? [] });
 }

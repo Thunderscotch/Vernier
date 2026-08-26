@@ -194,7 +194,7 @@ export default function CtaTurntable() {
         </svg>
 
         <div className="lp-wrap" style={{ textAlign: "center" }}>
-          <h2 className="lp-h2">Balloon your first drawing.</h2>
+          <h2 className="lp-cta-h2">Balloon your first drawing.</h2>
           <p className="lp-lead" style={{ margin: "12px auto 24px" }}>
             Open the workspace and run the bundled sample — or drop in one of your own.
           </p>

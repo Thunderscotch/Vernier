@@ -1,0 +1,17 @@
+-- Fix: "Security Definer View" (CRITICAL, Supabase Security Advisor) on
+-- needs_review_counts (defined in 20260802000001_rpc_functions.sql).
+--
+-- Postgres views default to running with the OWNER's privileges against the
+-- underlying table, not the querying role's — so this view bypassed
+-- "Characteristic"'s RLS lockdown (RLS enabled, zero policies = default
+-- deny) entirely. The RLS-enable loop in 20260802000002_lock_down_rls.sql
+-- only iterates pg_tables, never pg_views, so this was never covered.
+--
+-- security_invoker = true (Postgres 15+, supported by Supabase) makes the
+-- view run as the QUERYING role instead — anon/authenticated now hit
+-- "Characteristic"'s real (zero-policy, default-deny) RLS and get nothing,
+-- same posture as every other table. service_role (what supabaseAdmin uses,
+-- i.e. every real code path in this app) bypasses RLS entirely regardless
+-- of invoker/definer, so src/app/api/bootstrap/route.ts's existing query
+-- against this view is completely unaffected.
+alter view needs_review_counts set (security_invoker = true);

@@ -111,7 +111,7 @@ export function renderDashboard(v: any) {
 /* ------------------------------------------------------------------ Documents */
 export function renderDocuments(v: any) {
   const filterBtn = "border:1px solid var(--alloy);background:var(--panel);color:var(--ink2);font:500 12px 'Instrument Sans',sans-serif;padding:7px 11px;border-radius:6px;cursor:pointer";
-  const gridCols = "display:grid;grid-template-columns:100px 1.4fr 1.1fr 52px 52px 128px 100px 84px;gap:10px;min-width:900px;box-sizing:border-box";
+  const gridCols = "display:grid;grid-template-columns:100px 1.4fr 1.1fr 52px 52px 128px 100px 84px 28px;gap:10px;min-width:928px;box-sizing:border-box";
   return (
     <div className="vn-screen" style={sx("flex:1;min-width:0;overflow-y:auto")}>
       <div style={sx("max-width:1120px;margin:0 auto;padding:32px 36px 56px 36px")}>
@@ -148,10 +148,10 @@ export function renderDocuments(v: any) {
 
         <div style={sx("margin-top:14px;" + CARD + ";overflow-x:auto")}>
           <div style={sx(gridCols + ";padding:9px 16px;border-bottom:1px solid var(--alloy);font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3)")}>
-            <span>DRG NO</span><span>TITLE</span><span>VENDOR</span><span>SHEETS</span><span>CHARS</span><span>STATUS</span><span>REVIEWER</span><span>UPDATED</span>
+            <span>DRG NO</span><span>TITLE</span><span>VENDOR</span><span>SHEETS</span><span>CHARS</span><span>STATUS</span><span>REVIEWER</span><span>UPDATED</span><span></span>
           </div>
           {v.docs.map((d: any) => (
-            <E as="div" className="vn-hover" key={d.no} onClick={d.open} s={gridCols + ";padding:0 16px;height:52px;align-items:center;border-bottom:1px solid var(--hairline);cursor:pointer;background:var(--panel)"} h="background:var(--wash)">
+            <E as="div" className="vn-hover" key={d.no} onClick={d.open} s={gridCols + ";padding:0 16px;height:52px;align-items:center;border-bottom:1px solid var(--hairline);cursor:pointer;background:var(--panel);position:relative"} h="background:var(--wash)">
               <span style={sx("font:600 12px 'IBM Plex Mono',monospace;color:var(--ink)")}>{d.no}</span>
               <span style={sx("font:500 12.5px 'Instrument Sans',sans-serif;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>{d.t}</span>
               <span style={sx("font:400 12px 'Instrument Sans',sans-serif;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis")}>{d.v}</span>
@@ -167,6 +167,70 @@ export function renderDocuments(v: any) {
               </span>
               <span style={sx("font:400 11.5px 'Instrument Sans',sans-serif;color:var(--ink2)")}>{d.rev}</span>
               <span style={sx("font:400 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{d.up}</span>
+              <span>
+                {d.canRemove && (
+                  <E
+                    as="button"
+                    onClick={d.menuOpen}
+                    aria-label="Document options"
+                    aria-haspopup="menu"
+                    aria-expanded={d.menuOpenHere}
+                    title="Document options"
+                    s="border:none;background:transparent;color:var(--ink3);font:600 14px 'IBM Plex Mono',monospace;cursor:pointer;padding:4px 6px;border-radius:5px;line-height:1"
+                    h="background:var(--wash);color:var(--ink)"
+                    f="outline:2px solid var(--blue);outline-offset:1px"
+                  >
+                    ⋯
+                  </E>
+                )}
+              </span>
+              {/* Row options popover — Delete is the only action today, for
+                  any real document (widened 2026-08-26, see PLAN.md);
+                  d.remove opens the confirm dialog, the actual DELETE only
+                  fires from there. position:fixed, escaping this row's own
+                  layout — safe here (unlike the workspace canvas) since
+                  nothing in this screen's ancestry carries a CSS transform. */}
+              {d.menuOpenHere && v.docMenuAt && (
+                <>
+                  {/* Sits inside the row's own onClick=open in the JSX/DOM
+                      tree (React bubbling follows DOM nesting, not visual
+                      z-order) — without stopPropagation, closing the menu by
+                      clicking this backdrop bubbled up into d.open and
+                      opened the workspace right after dismissing the ⋯ menu. */}
+                  <div
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      v.closeDocMenu();
+                    }}
+                    style={sx("position:fixed;inset:0;z-index:88")}
+                  />
+                  <div
+                    role="menu"
+                    style={{
+                      position: "fixed",
+                      left: v.docMenuAt.x - 168,
+                      top: v.docMenuAt.y,
+                      zIndex: 89,
+                      background: "var(--panel)",
+                      border: "1px solid var(--alloy)",
+                      borderRadius: 8,
+                      boxShadow: "0 12px 32px rgba(16,22,27,0.28)",
+                      padding: 6,
+                      minWidth: 168,
+                    }}
+                  >
+                    <E
+                      as="button"
+                      role="menuitem"
+                      onClick={d.remove}
+                      s="display:block;width:100%;box-sizing:border-box;border:none;background:transparent;border-radius:6px;padding:8px 10px;cursor:pointer;text-align:left;font:500 13px 'Instrument Sans',sans-serif;color:var(--fail)"
+                      h="background:var(--wash)"
+                    >
+                      Delete document
+                    </E>
+                  </div>
+                </>
+              )}
             </E>
           ))}
         </div>
@@ -177,13 +241,17 @@ export function renderDocuments(v: any) {
 }
 
 /* ------------------------------------------------------------------ Review Queue */
+// A document picker, not a flattened cross-document balloon list — each row
+// is a whole drawing that still has low-confidence reads. Resolving them
+// happens inside the real workspace (its own panel already has per-
+// characteristic verify/edit), not inline on this screen.
 export function renderReview(v: any) {
   return (
     <div className="vn-screen" style={sx("flex:1;min-width:0;overflow-y:auto")}>
       <div style={sx("max-width:860px;margin:0 auto;padding:32px 36px 64px 36px")}>
         <div style={sx("display:flex;align-items:baseline;gap:14px;flex-wrap:wrap")}>
           <div style={sx(H1)}>REVIEW QUEUE</div>
-          <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{v.qTotal} ITEMS · LOWEST CONFIDENCE FIRST</div>
+          <div style={sx("font:500 11px 'IBM Plex Mono',monospace;color:var(--ink3)")}>{v.qTotal} ITEMS ACROSS {v.qDocCount} {v.qDocCount === 1 ? "DOCUMENT" : "DOCUMENTS"}</div>
           <div style={sx("margin-left:auto;font:500 11px 'IBM Plex Mono',monospace;color:var(--pass)")}>{v.qCleared} CLEARED THIS SESSION</div>
         </div>
 
@@ -198,49 +266,30 @@ export function renderReview(v: any) {
 
         <div style={sx("display:flex;flex-direction:column;gap:10px;margin-top:18px")}>
           {v.qRows.map((q: any) => (
-            <div key={q.key} onClick={q.sel} style={{ ...sx("display:flex;gap:16px;align-items:center;padding:12px 14px;border-radius:8px"), background: q.bg, boxShadow: q.ring }}>
-              {q.isPh ? (
-                <div style={sx("width:200px;height:92px;flex:0 0 auto;border:1.5px dashed var(--alloy);border-radius:5px;display:grid;place-items:center;font:500 9.5px 'IBM Plex Mono',monospace;color:var(--ink4);text-align:center;line-height:1.7")}>
-                  SHEET STILL PROCESSING<br />CROP PENDING
+            <E as="div" className="vn-hover" key={q.key} onClick={q.open} s="display:flex;gap:16px;align-items:center;padding:12px 14px;border-radius:8px;cursor:pointer" h="background:var(--wash)" style={{ background: q.bg, boxShadow: q.ring }}>
+              {q.thumbHref ? (
+                <div style={sx("width:120px;height:92px;flex:0 0 auto;border:1px solid #D6DCE1;border-radius:5px;overflow:hidden;background:#FFFFFF")}>
+                  <img src={q.thumbHref} alt="" style={{ display: "block", width: "100%", height: "100%", objectFit: "cover" }} />
                 </div>
               ) : (
-                <div style={sx("width:200px;height:92px;flex:0 0 auto;border:1px solid #D6DCE1;border-radius:5px;overflow:hidden;background:#FFFFFF")}>
-                  <svg viewBox={q.vb} width={200} height={92} preserveAspectRatio="xMidYMid meet" style={{ display: "block" }}>
-                    {q.isSample ? <use href={q.ref} /> : <image href={q.imgHref} x={0} y={0} width={q.imgW} height={q.imgH} preserveAspectRatio="none" />}
-                  </svg>
+                <div style={sx("width:120px;height:92px;flex:0 0 auto;border:1.5px dashed var(--alloy);border-radius:5px;display:grid;place-items:center;font:500 9px 'IBM Plex Mono',monospace;color:var(--ink4);text-align:center")}>
+                  NO PREVIEW
                 </div>
               )}
-              <div style={sx("width:118px;flex:0 0 auto")}>
-                <div style={sx("font:600 12px 'IBM Plex Mono',monospace;color:var(--ink)")}>{q.doc}</div>
-                <div style={sx("font:500 10px 'IBM Plex Mono',monospace;color:var(--ink3);margin-top:4px")}>ZONE {q.zone}</div>
-                <div style={sx("font:500 9px 'IBM Plex Mono',monospace;color:var(--ink3);background:var(--wash);display:inline-block;padding:2px 6px;border-radius:3px;margin-top:6px")}>{q.type}</div>
-              </div>
               <div style={sx("flex:1;min-width:0")}>
-                <div style={sx("font:600 8.5px 'IBM Plex Mono',monospace;color:var(--ink3);letter-spacing:0.8px")}>OCR READ</div>
-                {q.notEdit && <div style={{ ...sx("font:500 16.5px 'IBM Plex Mono',monospace;margin-top:4px"), color: q.valColor }}>{q.val}</div>}
-                {q.isEdit && (
-                  <div style={sx("display:flex;gap:8px;margin-top:4px;align-items:center")}>
-                    <E as="input" value={v.qVal} onChange={v.onQVal} onKeyDown={v.onQKey} s="width:170px;box-sizing:border-box;font:500 14px 'IBM Plex Mono',monospace;padding:5px 8px;border:1px solid var(--blue);border-radius:4px;color:var(--ink)" f="outline:2px solid var(--blue);outline-offset:0" />
-                    <button onClick={v.qCommit} style={sx("border:none;background:var(--ink);color:var(--panel);font:600 11px 'Instrument Sans',sans-serif;padding:6px 10px;border-radius:4px;cursor:pointer")}>Save ↵</button>
-                    <button onClick={v.qCancel} style={sx("border:none;background:transparent;color:var(--ink2);font:500 11px 'Instrument Sans',sans-serif;cursor:pointer")}>Esc</button>
-                  </div>
-                )}
-                <div style={sx("display:flex;align-items:center;gap:7px;margin-top:7px")}>
-                  <span style={{ ...sx("font:500 11px 'IBM Plex Mono',monospace"), color: q.confColor }}>{q.conf}</span>
-                  <div style={sx("width:44px;height:2.5px;background:var(--track)")}>
-                    <div style={{ height: "2.5px", background: q.confColor, width: q.confW + "%" }} />
-                  </div>
-                </div>
+                <div style={sx("font:600 13px 'IBM Plex Mono',monospace;color:var(--ink)")}>{q.no}</div>
+                <div style={sx("font:500 12px 'Instrument Sans',sans-serif;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px")}>{q.t}</div>
+                <div style={sx("font:400 11px 'Instrument Sans',sans-serif;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px")}>{q.v} · {q.sh} {Number(q.sh) === 1 ? "SHEET" : "SHEETS"}</div>
               </div>
-              <div style={sx("display:flex;gap:8px;flex:0 0 auto")}>
-                <E as="button" onClick={q.verify} s="border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);font:600 12px 'Instrument Sans',sans-serif;padding:7px 13px;border-radius:5px;cursor:pointer" h="background:var(--wash)" f="outline:2px solid var(--blue);outline-offset:1px">Verify <span style={sx("font:500 9.5px 'IBM Plex Mono',monospace;color:var(--ink3)")}>V</span></E>
-                <E as="button" onClick={q.fix} s="border:none;background:transparent;color:var(--blue);font:600 12px 'Instrument Sans',sans-serif;padding:7px 9px;border-radius:5px;cursor:pointer" h="background:rgba(36,86,166,0.07)">Fix <span style={sx("font:500 9.5px 'IBM Plex Mono',monospace;color:var(--ink3)")}>↵</span></E>
+              <div style={sx("display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:0 0 auto")}>
+                <span style={sx("font:600 9.5px 'IBM Plex Mono',monospace;color:var(--warn-text);background:var(--warn-wash);padding:3px 9px;border-radius:9px;white-space:nowrap")}>{q.needsReview} NEED{q.needsReview === 1 ? "S" : ""} REVIEW</span>
+                <span style={sx("font:600 11px 'Instrument Sans',sans-serif;color:var(--blue)")}>Open →</span>
               </div>
-            </div>
+            </E>
           ))}
         </div>
 
-        {v.qNotEmpty && <div style={sx("margin-top:18px;font:500 10px 'IBM Plex Mono',monospace;color:var(--ink4)")}>J/K MOVE · V VERIFY · ↵ FIX · ⌘Z UNDO — EVERY CORRECTION SILENTLY BECOMES TRAINING DATA</div>}
+        {v.qNotEmpty && <div style={sx("margin-top:18px;font:500 10px 'IBM Plex Mono',monospace;color:var(--ink4)")}>J/K MOVE · ↵ OPEN — REVIEW AND RESOLVE INSIDE THE WORKSPACE</div>}
       </div>
     </div>
   );
@@ -287,6 +336,11 @@ export function renderExports(v: any) {
           <div style={sx(CARD + ";overflow:hidden")}>
             <div style={sx("display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--hairline)")}>
               <span style={sx("font:600 10px 'IBM Plex Mono',monospace;letter-spacing:1.2px;color:var(--ink3)")}>PREVIEW — EXACTLY AS IT WILL RENDER</span>
+              {v.expCatFilter && (
+                <span style={sx("font:500 10px 'IBM Plex Mono',monospace;color:#2456A6;background:var(--wash);padding:3px 8px;border-radius:5px;letter-spacing:0.3px;white-space:nowrap")} title="Set in the workspace's EXTRACT filter — clear it there to export every category again">
+                  FILTERED TO {v.expCatFilter}
+                </span>
+              )}
               {v.hasLowConfViews && (
                 <span style={sx("font:500 10px 'IBM Plex Mono',monospace;color:var(--warn-text);background:var(--warn-wash);padding:3px 8px;border-radius:5px;letter-spacing:0.3px;white-space:nowrap")} title={`${v.lowConfViewCount} view group${v.lowConfViewCount === 1 ? "" : "s"} on this sheet ${v.lowConfViewCount === 1 ? "was" : "were"} auto-detected, not labeled — check grouping in Reorder before relying on it`}>
                   ⚠ {v.lowConfViewCount} VIEW GROUP{v.lowConfViewCount === 1 ? "" : "S"} UNVERIFIED
@@ -418,8 +472,8 @@ export function renderSettings(v: any) {
   const tolRow = (a: string, b: string, last?: boolean) => (
     <div style={sx("display:grid;grid-template-columns:1fr 1fr;padding:8px 16px;font:500 12px 'IBM Plex Mono',monospace;color:var(--ink)" + (last ? "" : ";border-bottom:1px solid var(--hairline)"))}><span>{a}</span><span>{b}</span></div>
   );
-  const member = (init: string, bg: string, name: string, role: string, last?: boolean) => (
-    <div style={sx("display:flex;align-items:center;gap:12px;padding:10px 16px" + (last ? "" : ";border-bottom:1px solid var(--hairline)"))}>
+  const member = (key: string, init: string, bg: string, name: string, role: string, last?: boolean) => (
+    <div key={key} style={sx("display:flex;align-items:center;gap:12px;padding:10px 16px" + (last ? "" : ";border-bottom:1px solid var(--hairline)"))}>
       <span style={{ ...sx("width:26px;height:26px;border-radius:50%;color:#FFFFFF;display:grid;place-items:center;font:600 10px 'Instrument Sans',sans-serif"), background: bg }}>{init}</span>
       <span style={sx("font:500 12.5px 'Instrument Sans',sans-serif;color:var(--ink)")}>{name}</span>
       <span style={sx("margin-left:auto;font:600 9px 'IBM Plex Mono',monospace;color:var(--ink2);background:var(--wash);padding:3px 8px;border-radius:9px")}>{role}</span>
@@ -478,10 +532,28 @@ export function renderSettings(v: any) {
           {tolRow("120 – 400", "±0.5", true)}
         </div>
 
-        <div style={sx(SECTION + ";margin-top:28px")}>TEAM</div>
-        <div style={sx("margin-top:10px;" + CARD + ";overflow:hidden")}>
-          {(v.team as any[]).map((m, i) => member(m.initials, m.color, m.name, m.role, i === v.team.length - 1))}
-        </div>
+        {/* Internal staff roster — not relevant (or appropriate) to show a
+            self-serve customer their vendor's own team. */}
+        {!v.isAccount && (
+          <>
+            <div style={sx(SECTION + ";margin-top:28px")}>TEAM</div>
+            <div style={sx("margin-top:10px;" + CARD + ";overflow:hidden")}>
+              {(v.team as any[]).map((m, i) => member(m.name, m.initials, m.color, m.name, m.role, i === v.team.length - 1))}
+            </div>
+          </>
+        )}
+
+        {v.isAccount && (
+          <>
+            <div style={sx(SECTION + ";margin-top:28px")}>BILLING</div>
+            <div style={sx("margin-top:10px;" + CARD + ";padding:14px 16px;display:flex;align-items:center;justify-content:space-between")}>
+              <span style={sx("font:400 12.5px 'Instrument Sans',sans-serif;color:var(--ink2)")}>Manage your subscription, payment method, or cancel.</span>
+              <button onClick={v.manageBilling} style={sx("border:1px solid var(--alloy);background:var(--surface);color:var(--ink);font:600 11px 'IBM Plex Mono',monospace;padding:7px 14px;border-radius:6px;cursor:pointer")}>
+                Manage subscription →
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

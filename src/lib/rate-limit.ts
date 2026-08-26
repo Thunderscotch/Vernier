@@ -9,7 +9,12 @@ export function rateLimit(key: string, max: number, windowMs: number): boolean {
   return arr.length <= max;
 }
 
+// Factored out so signup/device-abuse tracking (src/lib/signup.ts) reuses the
+// exact same IP-extraction logic instead of a second copy of it.
+export function clientIp(req: Request): string {
+  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
+}
+
 export function clientKey(req: Request, scope: string): string {
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "local";
-  return `${scope}:${ip}`;
+  return `${scope}:${clientIp(req)}`;
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { signSession, COOKIE } from "@/lib/auth";
 import { rateLimit, clientKey } from "@/lib/rate-limit";
 
@@ -17,13 +17,14 @@ export async function POST(req: NextRequest) {
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: "invalid credentials" }, { status: 400 });
 
-  const user = await prisma.teamMember.findUnique({ where: { email: parsed.data.email } });
+  const { data: user, error } = await supabaseAdmin.from("TeamMember").select("*").eq("email", parsed.data.email).maybeSingle();
+  if (error) throw error;
   if (!user || !user.passwordHash || !(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
     return NextResponse.json({ error: "invalid email or password" }, { status: 401 });
   }
 
-  const token = await signSession({ sub: user.id, name: user.name, role: user.role, initials: user.initials });
-  const res = NextResponse.json({ name: user.name, role: user.role, initials: user.initials });
+  const token = await signSession({ sub: user.id, name: user.name, role: user.role, initials: user.initials, forcePasswordReset: user.forcePasswordReset });
+  const res = NextResponse.json({ name: user.name, role: user.role, initials: user.initials, forcePasswordReset: user.forcePasswordReset });
   res.cookies.set(COOKIE, token, {
     httpOnly: true,
     sameSite: "lax",

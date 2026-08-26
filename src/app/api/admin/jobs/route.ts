@@ -1,12 +1,19 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import type { Job, Document } from "@/lib/types";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const jobs = await prisma.job.findMany({ orderBy: { createdAt: "desc" }, take: 50, include: { document: true } });
+  const { data: jobs, error } = await supabaseAdmin
+    .from("Job")
+    .select("*, Document(drgNo)")
+    .order("createdAt", { ascending: false })
+    .limit(50);
+  if (error) throw error;
+
   return NextResponse.json(
-    jobs.map((j) => ({
+    ((jobs || []) as (Job & { Document: Pick<Document, "drgNo"> | null })[]).map((j) => ({
       id: j.id,
       doc: j.doc,
       vendor: j.vendor,
@@ -14,7 +21,7 @@ export async function GET() {
       pct: j.pct,
       status: j.status,
       error: j.error,
-      drgNo: j.document?.drgNo,
+      drgNo: j.Document?.drgNo,
       createdAt: j.createdAt,
       updatedAt: j.updatedAt,
     })),

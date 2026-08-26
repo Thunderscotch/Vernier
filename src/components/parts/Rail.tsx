@@ -29,12 +29,8 @@ const navItems: { key: string; label: string; icon: string; svgW?: number; extra
     icon: '<path d="M9,3 v7.5"></path><path d="M5.8,7.5 L9,10.7 L12.2,7.5"></path><path d="M3.5,14.5 h11"></path>',
     extra: "stroke-linecap:round;stroke-linejoin:round",
   },
-  {
-    key: "projects",
-    label: "Projects / RFQs",
-    icon: '<path d="M2.5,5 h5 l1.5,2 h6.5 v7.5 h-13 z"></path>',
-    extra: "stroke-linejoin:round",
-  },
+  // "projects" (Projects / RFQs) hidden from the sidebar per user request —
+  // screen/route/palette entry still exist, just not linked here.
   {
     key: "settings",
     label: "Settings",
@@ -92,6 +88,9 @@ export function renderRail(v: any) {
         </div>
         <E as="button" onClick={v.toggleTheme} title="Toggle dark / light mode" s="margin-left:auto;border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:13px;padding:4px;line-height:1" h="color:var(--ink)">
           {v.themeGlyph}
+        </E>
+        <E as="button" onClick={v.signOut} title="Sign out" s="border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:13px;padding:4px;line-height:1" h="color:var(--fail)">
+          ⏻
         </E>
         <E as="button" onClick={v.collapseRail} title="Collapse rail" s="border:none;background:transparent;cursor:pointer;color:var(--ink3);font-size:12px;padding:4px" h="color:var(--ink)">
           {v.collapseGlyph}

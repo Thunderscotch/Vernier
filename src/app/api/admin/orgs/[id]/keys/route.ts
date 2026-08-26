@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireAdminSession } from "@/lib/auth";
 import { generateApiKey } from "@/lib/external-auth";
 
@@ -11,11 +11,12 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const session = await requireAdminSession(req);
   if (!session) return NextResponse.json({ error: "forbidden" }, { status: 403 });
   const { id } = await params;
-  const keys = await prisma.apiKey.findMany({
-    where: { organizationId: id },
-    orderBy: { createdAt: "desc" },
-    select: { id: true, name: true, env: true, prefix: true, last4: true, scopes: true, status: true, expiresAt: true, revokedAt: true, lastUsedAt: true, createdBy: true, createdAt: true },
-  });
+  const { data: keys, error } = await supabaseAdmin
+    .from("ApiKey")
+    .select("id, name, env, prefix, last4, scopes, status, expiresAt, revokedAt, lastUsedAt, createdBy, createdAt")
+    .eq("organizationId", id)
+    .order("createdAt", { ascending: false });
+  if (error) throw error;
   return NextResponse.json(keys);
 }
 
@@ -33,15 +34,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!session) return NextResponse.json({ error: "forbidden" }, { status: 403 });
   const { id } = await params;
 
-  const org = await prisma.organization.findUnique({ where: { id } });
+  const { data: org } = await supabaseAdmin.from("Organization").select("*").eq("id", id).maybeSingle();
   if (!org) return NextResponse.json({ error: "no such organization" }, { status: 404 });
 
   const parsed = IssueKeyBody.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: "invalid key request: name and at least one scope required" }, { status: 400 });
 
   const { raw, prefix, last4, keyHash } = generateApiKey(parsed.data.env);
-  const key = await prisma.apiKey.create({
-    data: {
+  const { data: key, error } = await supabaseAdmin
+    .from("ApiKey")
+    .insert({
       organizationId: id,
       name: parsed.data.name,
       env: parsed.data.env,
@@ -49,11 +51,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       last4,
       keyHash,
       scopes: JSON.stringify(parsed.data.scopes),
-      expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null,
+      expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt).toISOString() : null,
       createdBy: session.name,
-    },
-  });
-  await prisma.auditEvent.create({ data: { actor: session.name, action: "APIKEY_ISSUE", target: `${org.name} · ${key.name}`, detail: `${prefix}… (${parsed.data.env})` } });
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  await supabaseAdmin.from("AuditEvent").insert({ actor: session.name, action: "APIKEY_ISSUE", target: `${org.name} · ${key.name}`, detail: `${prefix}… (${parsed.data.env})` });
 
   return NextResponse.json({ id: key.id, name: key.name, env: key.env, prefix: key.prefix, last4: key.last4, raw });
 }

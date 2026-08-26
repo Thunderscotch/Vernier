@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { computeDetectionKey } from "@/lib/ocr/views";
 import { validateBbox } from "@/lib/validateBbox";
 
@@ -32,16 +32,11 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: "invalid request" }, { status: 400 });
   const { documentId, sheet, items } = parsed.data;
 
-  const doc = await prisma.document.findUnique({ where: { id: documentId } });
+  const { data: doc } = await supabaseAdmin.from("Document").select("*").eq("id", documentId).maybeSingle();
   if (!doc) return NextResponse.json({ error: "no document" }, { status: 404 });
   const pageW = doc.imageW || 1400,
     pageH = doc.imageH || 950;
 
-  // Validation is synchronous (bbox clamp + key derivation), so the whole
-  // batch can be built up-front and applied in ONE $transaction — the prior
-  // Promise.all had no atomicity at all (worse than the characteristics
-  // batch endpoint's own transaction): a mid-batch failure left whichever
-  // upserts had already landed applied and the rest not, no rollback.
   const toApply = items
     .map((it) => {
       const bbox = validateBbox(it.bbox, pageW, pageH);
@@ -61,17 +56,19 @@ export async function PATCH(req: NextRequest) {
       return { detectionKey, data };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
-  const saved = toApply.length
-    ? await prisma.$transaction(
-        toApply.map(({ detectionKey, data }) =>
-          prisma.drawingView.upsert({
-            where: { documentId_sheet_detectionKey: { documentId, sheet, detectionKey } },
-            create: { documentId, sheet, detectionKey, confidence: 1, ...data },
-            update: data,
-          }),
-        ),
-      )
-    : [];
+
+  // confidence is set on CREATE only (never on update — an existing row's
+  // detected confidence must survive a later "Apply Order" call), an
+  // asymmetric create/update payload a single supabase-js .upsert() can't
+  // express (it applies one payload either way). Restored to one atomic call
+  // via the upsert_drawing_views RPC (supabase/migrations/
+  // 20260802000003_rpc_functions_2.sql, same read-existing-then-branch logic
+  // as detectAndPersistViews in lib/ocr/tables.ts, just done row-by-row
+  // inside a single plpgsql function instead of many sequential client
+  // calls) — matches the original Prisma $transaction's atomicity (itself a
+  // fix for a prior bug where a Promise.all had none at all).
+  const { data: saved, error } = await supabaseAdmin.rpc("upsert_drawing_views", { p_document_id: documentId, p_sheet: sheet, p_items: toApply });
+  if (error) throw error;
   return NextResponse.json({
     ok: true,
     views: saved.map((r) => ({
@@ -106,7 +103,7 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: "invalid request" }, { status: 400 });
   const { documentId, sheet, id, bbox: rawBbox, order } = parsed.data;
 
-  const doc = await prisma.document.findUnique({ where: { id: documentId } });
+  const { data: doc } = await supabaseAdmin.from("Document").select("*").eq("id", documentId).maybeSingle();
   if (!doc) return NextResponse.json({ error: "no document" }, { status: 404 });
   const bbox = validateBbox(rawBbox, doc.imageW || 1400, doc.imageH || 950);
   if (!bbox) return NextResponse.json({ error: "invalid bbox" }, { status: 400 });
@@ -116,8 +113,9 @@ export async function POST(req: NextRequest) {
   // A manual view has no "re-detection" concept (unlike label/cluster/
   // whitespace) — its identity is just its own id, so detectionKey = id.
   const finalId = id || randomUUID();
-  const created = await prisma.drawingView.create({
-    data: {
+  const { data: created, error } = await supabaseAdmin
+    .from("DrawingView")
+    .insert({
       id: finalId,
       documentId,
       sheet,
@@ -133,8 +131,10 @@ export async function POST(req: NextRequest) {
       anchorX,
       anchorY,
       order,
-    },
-  });
+    })
+    .select()
+    .single();
+  if (error) throw error;
   return NextResponse.json({
     id: created.id,
     label: created.label,

@@ -129,3 +129,22 @@ export function matchLines(lines: OcrLine[], query: string, scope: SearchScope =
   }
   return out;
 }
+
+/**
+ * Every OCR line the grammar doesn't recognize, wrapped as a TXT candidate —
+ * no query involved, unlike matchLines. Used by "missed" mode's lasso
+ * "Research & Balloon" action (recheck/route.ts) when the TEXT category is
+ * selected in the EXTRACT filter: the user has already scoped the search by
+ * drawing a rectangle, so there's no separate query to match against — every
+ * leftover non-grammar line inside it is a candidate. The caller is
+ * responsible for the bbox filter itself (same `inBbox` pattern already used
+ * for grammar pairs in recheck/route.ts) so bbox logic stays in one place.
+ */
+export function allTextLines(lines: OcrLine[]): MatchPair[] {
+  const out: MatchPair[] = [];
+  for (const l of lines) {
+    if (parseDrawingCallout(l.text)) continue;
+    out.push({ l, p: textChar(l) });
+  }
+  return out;
+}
