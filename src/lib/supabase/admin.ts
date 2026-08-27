@@ -11,9 +11,9 @@ import type { Database } from "./database.types";
 // unrestricted SQLite file access. Never import this client, or leak this
 // key, into anything that ships to the browser.
 function requireServiceRoleConfig(): { url: string; key: string } {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) throw new Error("Supabase is not configured (NEXT_PUBLIC_SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY)");
+  if (!url || !key) throw new Error("Supabase is not configured (SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY)");
   return { url, key };
 }
 

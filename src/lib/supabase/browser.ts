@@ -6,8 +6,10 @@ import { createBrowserClient } from "@supabase/ssr";
 // the server client so the session lives in an httpOnly cookie, not
 // client-readable storage.
 export function createSupabaseBrowserClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  // Not NEXT_PUBLIC_-prefixed — exposed to the browser bundle explicitly via
+  // next.config.ts's `env` block instead (same effect, different mechanism).
+  const url = process.env.SUPABASE_URL;
+  const anonKey = process.env.SUPABASE_ANON_KEY;
   if (!url || !anonKey) throw new Error("Supabase is not configured");
   return createBrowserClient(url, anonKey);
 }

@@ -7,6 +7,40 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-08-27 — Rename NEXT_PUBLIC_SUPABASE_URL/ANON_KEY to SUPABASE_URL/SUPABASE_ANON_KEY
+
+User asked to drop the `NEXT_PUBLIC_` prefix. Flagged first: that prefix isn't cosmetic —
+it's the mechanism Next.js uses to inline a var into the browser bundle at build time;
+dropping it naively would silently break any client-side Supabase usage. Confirmed the
+user's actual intent (keep the plain names, make the frontend still work) and implemented
+it properly instead of either refusing or blindly complying:
+
+- **`next.config.ts`** gets an explicit `env` block (`SUPABASE_URL`/`SUPABASE_ANON_KEY`) —
+  Next's older, non-prefix mechanism for inlining a specific var into the client bundle.
+  Same effect as `NEXT_PUBLIC_`, different name.
+- Updated every reader: `src/lib/supabase/{browser,server,admin}.ts`,
+  `scripts/migrate-sqlite-to-supabase.mjs`, `.github/workflows/ci.yml`, `Dockerfile`
+  (comment), `vitest.config.ts` (comment), the RLS-lockdown migration's comment,
+  `.env.example`, `README.md`. `.env` itself was already renamed (by the user, before
+  asking — confirmed by re-reading it mid-task).
+- **Verified for real, not assumed**: `createSupabaseBrowserClient()` (the one function
+  that would actually need these inlined) turned out to have **zero call sites** anywhere
+  in the current app — Google OAuth was deferred earlier, so nothing client-side reads
+  these vars today, which is exactly why an initial bundle grep found nothing (not proof
+  the mechanism worked, just proof nothing exercises it yet). Didn't stop there: added a
+  temporary `console.log(process.env.SUPABASE_URL)` to a real client component
+  (`signup/page.tsx`), ran a full clean production build, grepped the actual output
+  chunk, confirmed the literal URL was inlined correctly, then removed the probe and
+  rebuilt clean.
+- Flagged a **pre-existing, unrelated** gap while in the Dockerfile: its build stage
+  (`RUN npm run build`) has no `ARG`/`ENV` for these vars at all, so the browser bundle
+  it produces has never had a real Supabase URL/key inlined, prefix or not — not fixed
+  here (out of scope), documented inline instead.
+- **Verified**: `tsc --noEmit` + `eslint` clean, a full production build (`next build`)
+  succeeds, and a live `next start` smoke test — `/login`/`/signup` 200, real self-serve
+  sign-in → `/api/auth/me` returns the real account, against the actual built app, not
+  dev mode.
+
 ## 2026-08-26 — Real document delete (widened from cancel-only) + reorder view container contrast
 
 User reported the documents list's ⋯ menu wasn't showing, and delete wasn't working.

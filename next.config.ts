@@ -18,6 +18,19 @@ const csp = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
+  // SUPABASE_URL/SUPABASE_ANON_KEY are deliberately NOT prefixed
+  // NEXT_PUBLIC_ (Next's usual mechanism for exposing an env var to the
+  // browser) — this `env` block is the explicit, older Next.js mechanism
+  // that does the same job: it inlines these two into the client bundle at
+  // build time, same as NEXT_PUBLIC_ would, without the var actually being
+  // named that. Both values are meant to be public (the anon key is
+  // RLS-gated by design — see supabase/migrations/20260802000002_lock_down_
+  // rls.sql), so shipping them to the browser is intentional, not a leak.
+  // SUPABASE_SERVICE_ROLE_KEY must never appear here.
+  env: {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+  },
   // Default bottom-left dev route indicator sits on top of the landing
   // page's footer titleblock (same corner). Doesn't ship to users — dev-only
   // — but move it out of the way rather than live with the visual clash.

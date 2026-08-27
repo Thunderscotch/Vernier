@@ -19,7 +19,17 @@ ENV NODE_ENV=production
 ENV PORT=3000
 COPY --from=build /app ./
 EXPOSE 3000
-# Provide NEXT_PUBLIC_SUPABASE_URL/NEXT_PUBLIC_SUPABASE_ANON_KEY/
-# SUPABASE_SERVICE_ROLE_KEY + AUTH_SECRET at runtime — schema/RPC migrations
-# live in supabase/migrations/, applied via the Supabase SQL Editor.
+# Provide SUPABASE_URL/SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY +
+# AUTH_SECRET at runtime — schema/RPC migrations live in supabase/migrations/,
+# applied via the Supabase SQL Editor.
+#
+# CAVEAT (pre-existing, not introduced by the SUPABASE_URL/ANON_KEY rename):
+# SUPABASE_URL/SUPABASE_ANON_KEY are inlined into the client bundle at BUILD
+# time (next.config.ts's `env` block), but `RUN npm run build` above has no
+# ARG/ENV for them — the build stage doesn't receive real values today, so
+# the browser bundle built by this Dockerfile ships without them regardless
+# of what's set at container runtime. Needs `ARG SUPABASE_URL`/`ARG
+# SUPABASE_ANON_KEY` + `ENV` in the build stage (passed via `docker build
+# --build-arg`) to actually work — not fixed here, flagging since it's
+# exactly the kind of thing this rename makes newly relevant.
 CMD ["npm", "run", "start"]

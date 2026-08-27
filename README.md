@@ -36,7 +36,7 @@ See [IMPLEMENTATION.md](IMPLEMENTATION.md) for how the app is actually built.
 
 ```bash
 npm install
-cp .env.example .env        # set AUTH_SECRET + the three NEXT_PUBLIC_SUPABASE_*/SUPABASE_* vars
+cp .env.example .env        # set AUTH_SECRET + the four SUPABASE_* vars
                              # apply supabase/migrations/*.sql (in order) via the project's SQL Editor
 npm run dev                 # http://localhost:3000
 ```

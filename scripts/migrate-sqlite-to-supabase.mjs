@@ -18,7 +18,7 @@ import { config } from "dotenv";
 config();
 
 const prisma = new PrismaClient();
-const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 
 // Date -> ISO string, everything else passes through unchanged.
 const clean = (row) => JSON.parse(JSON.stringify(row));

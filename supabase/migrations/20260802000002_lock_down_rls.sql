@@ -1,6 +1,6 @@
 -- Every table defaults to RLS OFF, which means PostgREST serves it to ANY
 -- caller holding just the anon key (public, shipped to the browser via
--- NEXT_PUBLIC_SUPABASE_ANON_KEY) — with no policy, that's every row of
+-- SUPABASE_ANON_KEY) — with no policy, that's every row of
 -- every table, unauthenticated. This app's entire authz model lives in the
 -- Next.js route/proxy layer (src/proxy.ts, requireAdminSession, getIdentity,
 -- docScope), exactly like it did under Prisma — there is no direct

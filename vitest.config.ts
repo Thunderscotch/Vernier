@@ -7,7 +7,7 @@ import path from "path";
 // Some of these files still import src/lib/supabase/admin.ts transitively
 // (e.g. credits.ts, external-auth.ts) purely for its type/module surface —
 // that module constructs its client eagerly at import time, so it throws if
-// NEXT_PUBLIC_SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY aren't set. Next.js
+// SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY aren't set. Next.js
 // loads .env automatically; vitest doesn't, so load it explicitly here (same
 // mechanism Vite itself uses) rather than weakening that module's fail-fast
 // guard.

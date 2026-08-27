@@ -15,8 +15,8 @@ jobs:
       # own fail-fast guard (it throws at import time if these are unset —
       # no code path here makes a real network call, so a well-formed but
       # fake URL/key is enough). Never real secrets.
-      NEXT_PUBLIC_SUPABASE_URL: "https://ci-placeholder.supabase.co"
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: "ci-placeholder-anon-key"
+      SUPABASE_URL: "https://ci-placeholder.supabase.co"
+      SUPABASE_ANON_KEY: "ci-placeholder-anon-key"
       SUPABASE_SERVICE_ROLE_KEY: "ci-placeholder-service-role-key"
       AUTH_SECRET: "ci-only-non-default-secret-value-not-used-anywhere-real"
       API_KEY_PEPPER: "ci-only-non-default-pepper-value-not-used-anywhere-real"
