@@ -7,6 +7,22 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-18 — Fix production NOT_FOUND by pinning Vercel to Next.js builder
+
+Investigated this as a real production-path issue, not a guess: repository layout is a
+single Next.js App Router app (no nested package/app roots), `src/app/page.tsx` is valid
+and imports `src/components/LandingPage.tsx` with correct case, there is no `vercel.json`
+or middleware/route rewrite forcing `/index.html`, and `package.json` scripts are already
+canonical (`next build`, `next start`). A local production build with CI-style env vars
+shows `Route (app)` includes `○ /`, and `next start` returns `HTTP/1.1 200 OK` for `/`
+with landing-page HTML. So the 404/NOT_FOUND was not caused by App Router source routing.
+
+The likely deployment root cause is Vercel project configuration drift (framework/root/build
+settings) causing the deployment to be treated as something other than a standard Next.js
+server build. Added a minimal `vercel.json` that pins `framework: "nextjs"` and explicit
+Next install/build commands (`npm install`, `npm run build`) without adding static rewrites,
+`outputDirectory`, or other SPA-style routing that could mask the real issue.
+
 ## 2026-08-27 — Rename NEXT_PUBLIC_SUPABASE_URL/ANON_KEY to SUPABASE_URL/SUPABASE_ANON_KEY
 
 User asked to drop the `NEXT_PUBLIC_` prefix. Flagged first: that prefix isn't cosmetic —
