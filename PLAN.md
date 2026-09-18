@@ -7,6 +7,20 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-18 — Merge the vercel.json NOT_FOUND fix from copilot/fix-vercel-production-404
+
+User hit real production 404s right after the signup-fix push above went to `main`. Root
+cause: `vercel.json` (pins `framework: "nextjs"` + explicit `npm install`/`npm run build`
+commands — already diagnosed and fixed on `copilot/fix-vercel-production-404`, see that
+branch's own PLAN.md entry: Vercel project config drift was causing the deploy to not be
+built as a standard Next.js server app) never existed on `master`/`main` — only on that
+separate branch, which was never merged in. Confirmed via `git diff master
+origin/copilot/fix-vercel-production-404 -- next.config.ts package.json`: no other
+drift, this file alone was the gap. Pulled it onto `main` as-is (unchanged from the
+copilot branch's version). This is exactly the regression flagged before the earlier
+signup-fix push (main lacked this branch's 3 commits) — now closed for this one file;
+the branch's other two commits are process/diagnosis notes only, nothing else to merge.
+
 ## 2026-09-18 — Fix misleading 409 on signup, add missing auth error logging
 
 User: "after the deployment when I try to sign up getting 409 error code, what might be
