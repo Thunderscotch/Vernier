@@ -7,6 +7,47 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-18 — Fix misleading 409 on signup, add missing auth error logging
+
+User: "after the deployment when I try to sign up getting 409 error code, what might be
+the issue and make sure to give the logging and the message in the response correctly."
+
+Real root cause of "misleading," not "broken": `POST /api/auth/self-serve`
+(`action:"signup"`) funneled EVERY `supabaseAdmin.auth.admin.createUser()` failure into
+a flat `409 "could not create account — email may already be in use"`, regardless of
+Supabase's real error code. Confirmed via grep: zero routes in this entire `/api`
+surface log anything server-side — so a real "after deployment" failure (a deployed
+Supabase project with signup disabled, the email provider off, Supabase's own rate
+limit, a weak-password policy rejection — all real, distinct `AuthError` codes per
+`@supabase/auth-js`'s `error-codes.d.ts`) had no way to surface as anything but the same
+generic "email in use" message, actively pointing debugging at a duplicate account that
+may not exist.
+
+- **Logging**: `logAuthError(where, err)` — every one of this route's 3 real Supabase
+  Auth call sites (`admin.createUser`, the post-signup `signInWithPassword`, and the
+  plain signin's `signInWithPassword`) now logs the real `{message, status, code}`
+  server-side, tagged by which call site failed.
+- **Response**: `mapCreateUserError(err)` maps the real error `code` to the status/
+  message that actually fits — `email_exists`/`user_already_exists` stays a real 409;
+  `weak_password`/`validation_failed`/`bad_json`/`email_address_invalid` → 400;
+  `over_request_rate_limit`/`over_email_send_rate_limit` → 429;
+  `signup_disabled`/`email_provider_disabled`/`provider_disabled` → 503 (a deploy-
+  environment config issue, not the user's fault — the exact "works in dev, breaks
+  after deployment" shape this report described); anything unrecognized → 500, generic,
+  never guesses "email in use" for a cause it can't identify. The plain signin path's
+  client-facing message deliberately stays the generic "invalid email or password" (never
+  confirm/deny which half was wrong) — only the newly-added server log gets the real code.
+
+`tsc --noEmit`: 0 errors. `vitest run`: 207 → 215/215 (8 new tests, `route.test.ts` —
+every real error code branch, the "not the user's fault" 503 cases explicitly asserting
+the message doesn't say "already," and a null/malformed-error case asserting no throw).
+
+Root cause of THIS deployment's actual 409 is still unconfirmed — no server logs from
+the live deployment were available to read here. This fix makes the next occurrence
+diagnosable (the real Supabase error code will be in the server log, and the client
+response will no longer misreport a non-conflict as one) rather than claiming to have
+found today's specific trigger.
+
 ## 2026-08-27 — Rename NEXT_PUBLIC_SUPABASE_URL/ANON_KEY to SUPABASE_URL/SUPABASE_ANON_KEY
 
 User asked to drop the `NEXT_PUBLIC_` prefix. Flagged first: that prefix isn't cosmetic —

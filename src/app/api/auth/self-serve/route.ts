@@ -10,6 +10,57 @@ import { rateLimit, clientKey, clientIp } from "@/lib/rate-limit";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+// No route in this API surface logged anything server-side before this —
+// confirmed by grep, zero hits for console.error/warn under src/app/api.
+// That made a "409 on signup" report from a deployed environment
+// undiagnosable: the real Supabase AuthError (status/code/message) never
+// reached anywhere a human could see it, only ever a generic client-facing
+// string. `where` names the call site so a real incident's log line says
+// which of createUser/signIn-after-signup/signIn-on-signin failed.
+function logAuthError(where: string, err: unknown) {
+  const e = err as { message?: string; status?: number; code?: string } | null;
+  console.error(`[auth/self-serve] ${where} failed`, { message: e?.message, status: e?.status, code: e?.code });
+}
+
+// Maps a real Supabase Auth error CODE (not just its message) to the status/
+// message this route actually returns. Real gap this closes: every
+// admin.createUser() failure used to become a flat 409 "email may already be
+// in use" — including causes that have nothing to do with a conflict at all
+// (signup disabled on this Supabase project, a weak-password policy
+// rejection, Supabase's own rate limit). A 409 that isn't really a conflict
+// sends whoever's debugging it looking for a duplicate account that doesn't
+// exist. See node_modules/@supabase/auth-js/dist/*/lib/error-codes.d.ts for
+// the full real code list this switches on.
+export function mapCreateUserError(err: unknown): { status: number; message: string } {
+  const code = (err as { code?: string } | null)?.code;
+  switch (code) {
+    case "email_exists":
+    case "user_already_exists":
+      return { status: 409, message: "an account with this email already exists — sign in instead" };
+    case "weak_password":
+      return { status: 400, message: (err as { message?: string }).message || "choose a stronger password" };
+    case "validation_failed":
+    case "bad_json":
+    case "email_address_invalid":
+      return { status: 400, message: "enter a valid name, email, and password" };
+    case "over_request_rate_limit":
+    case "over_email_send_rate_limit":
+      return { status: 429, message: "too many attempts — wait a minute and try again" };
+    case "signup_disabled":
+    case "email_provider_disabled":
+    case "provider_disabled":
+      // A real deploy-environment config issue (a Supabase project setting),
+      // not anything the user did — 503, not 409/400, so it doesn't read as
+      // "you did something wrong."
+      return { status: 503, message: "sign-up is temporarily unavailable — try again shortly" };
+    default:
+      // Unknown/unexpected — never guess "email in use" for something we
+      // can't identify. The real error is in the server log (logAuthError),
+      // this is deliberately generic to the client.
+      return { status: 500, message: "could not create account — try again" };
+  }
+}
+
 const Body = z.object({
   action: z.enum(["signup", "signin"]),
   name: z.string().min(1).max(120).optional(),
@@ -54,11 +105,17 @@ export async function POST(req: NextRequest) {
       user_metadata: { name },
     });
     if (createErr || !created.user) {
-      return NextResponse.json({ error: createErr?.message || "could not create account — email may already be in use" }, { status: 409 });
+      logAuthError("admin.createUser", createErr);
+      const { status, message } = mapCreateUserError(createErr);
+      return NextResponse.json({ error: message }, { status });
     }
 
     const { data: signedIn, error: signInErr } = await supabase.auth.signInWithPassword({ email, password });
     if (signInErr || !signedIn.user) {
+      // The account row now genuinely exists (createUser above succeeded) —
+      // this is a real, separate failure signing straight into it, worth its
+      // own log line so it isn't confused with a createUser failure.
+      logAuthError("signInWithPassword (post-signup)", signInErr);
       return NextResponse.json({ error: "account created — sign in to continue" }, { status: 500 });
     }
 
@@ -70,7 +127,14 @@ export async function POST(req: NextRequest) {
   }
 
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-  if (error || !data.user) return NextResponse.json({ error: "invalid email or password" }, { status: 401 });
+  if (error || !data.user) {
+    // Deliberately still the generic "invalid email or password" to the
+    // client — never confirm/deny which half was wrong (standard login
+    // hygiene) — but the real code (e.g. email_not_confirmed vs
+    // invalid_credentials) is worth having server-side.
+    logAuthError("signInWithPassword (signin)", error);
+    return NextResponse.json({ error: "invalid email or password" }, { status: 401 });
+  }
 
   const deviceId = getOrCreateDeviceId(req, res);
   await ensureAccount({ supabaseUserId: data.user.id, email, deviceId, ip: clientIp(req) });
