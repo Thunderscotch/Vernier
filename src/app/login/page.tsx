@@ -2,10 +2,12 @@
 import React from "react";
 import { sx } from "@/lib/ui";
 import { VernierMark } from "@/components/Logo";
+import { EyeToggle } from "@/components/EyeToggle";
 
 export default function LoginPage() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
@@ -49,8 +51,11 @@ export default function LoginPage() {
             style={sx("width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--alloy);border-radius:7px;font:500 13px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none;margin-bottom:14px")} />
 
           <label htmlFor="password" style={sx("display:block;font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3);margin-bottom:5px")}>PASSWORD</label>
-          <input id="password" name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)}
-            style={sx("width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--alloy);border-radius:7px;font:500 13px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none;margin-bottom:16px")} />
+          <div style={{ position: "relative" }}>
+            <input id="password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)}
+              style={sx("width:100%;box-sizing:border-box;padding:9px 36px 9px 11px;border:1px solid var(--alloy);border-radius:7px;font:500 13px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none;margin-bottom:16px")} />
+            <EyeToggle visible={showPassword} onClick={() => setShowPassword((v) => !v)} />
+          </div>
 
           {error && (
             <div role="alert" aria-live="polite" style={sx("font:500 12px 'IBM Plex Mono',monospace;color:var(--fail);background:var(--fail-wash);border:1px solid var(--fail);border-radius:6px;padding:8px 10px;margin-bottom:14px")}>{error}</div>

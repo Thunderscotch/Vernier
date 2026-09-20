@@ -2,6 +2,7 @@
 import React from "react";
 import { sx } from "@/lib/ui";
 import { VernierMark } from "@/components/Logo";
+import { EyeToggle } from "@/components/EyeToggle";
 
 const seg: React.CSSProperties = { flex: 1, padding: "8px 0", border: "none", cursor: "pointer", font: "600 11px 'IBM Plex Mono',monospace", letterSpacing: "0.5px" };
 const inputStyle = sx(
@@ -15,6 +16,8 @@ export default function SignupPage() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = React.useState(false);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
@@ -85,22 +88,28 @@ export default function SignupPage() {
           <input id="email" name="email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" style={inputStyle} />
 
           <label htmlFor="password" style={labelStyle}>PASSWORD</label>
-          <input id="password" name="password" type="password" autoComplete={mode === "signup" ? "new-password" : "current-password"} required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} style={inputStyle} />
+          <div style={{ position: "relative" }}>
+            <input id="password" name="password" type={showPassword ? "text" : "password"} autoComplete={mode === "signup" ? "new-password" : "current-password"} required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} style={{ ...inputStyle, paddingRight: 36 }} />
+            <EyeToggle visible={showPassword} onClick={() => setShowPassword((v) => !v)} />
+          </div>
 
           {mode === "signup" && (
             <>
               <label htmlFor="confirmPassword" style={labelStyle}>CONFIRM PASSWORD</label>
-              <input
-                id="confirmPassword"
-                name="confirmPassword"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={8}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                style={{ ...inputStyle, marginBottom: 16, borderColor: confirmPassword && confirmPassword !== password ? "var(--fail)" : "var(--alloy)" }}
-              />
+              <div style={{ position: "relative" }}>
+                <input
+                  id="confirmPassword"
+                  name="confirmPassword"
+                  type={showConfirmPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  style={{ ...inputStyle, paddingRight: 36, marginBottom: 16, borderColor: confirmPassword && confirmPassword !== password ? "var(--fail)" : "var(--alloy)" }}
+                />
+                <EyeToggle visible={showConfirmPassword} onClick={() => setShowConfirmPassword((v) => !v)} />
+              </div>
             </>
           )}
 

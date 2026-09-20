@@ -7,6 +7,17 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-20 — Show/hide password toggle on /login and /signup
+
+User: add an eye icon to view the password on the sign up and sign in pages. Added a
+small shared `EyeToggle` component (`src/components/EyeToggle.tsx`) — inline SVG,
+matches the app's existing pattern of plain glyph buttons (theme toggle, sign-out) rather
+than pulling in an icon library for one glyph. Wired into all 3 password fields: `/login`
+(one), `/signup` (password + confirm-password, independent toggle state each — showing
+one doesn't reveal the other). Each field's input gets `paddingRight` for the icon and
+toggles `type="password"`/`"text"`; `tabIndex={-1}` on the button keeps tab order on the
+form fields, not the icon.
+
 ## 2026-09-18 — Merge the vercel.json NOT_FOUND fix from copilot/fix-vercel-production-404
 
 User hit real production 404s right after the signup-fix push above went to `main`. Root
