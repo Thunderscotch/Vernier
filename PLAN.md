@@ -7,6 +7,20 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-20 — Fix eye-icon vertical centering on /login and /signup (follow-up)
+
+User screenshotted the icon sitting low in the field, not centered. Root cause: the
+wrapper `<div style={{position:"relative"}}>` around each password `<input>` left the
+input's own `margin-bottom` on the input itself — whether that margin collapses through
+the wrapper (making the wrapper's box exactly the input's height) or doesn't (making the
+wrapper taller, so `top:50%` centers against the wrong height) isn't something to guess
+at per-browser. Fixed by moving the spacing onto the wrapper div and zeroing it on the
+input, so the wrapper's rendered height always equals exactly the input's own box —
+`top:50%` + `translateY(-50%)` now centers against a height that can't be ambiguous.
+Verified with Playwright, not just eyeballed: measured both the input's and the icon's
+bounding-box center Y on the live dev server — 0.0px delta on all 3 fields (login
+password, signup password, signup confirm-password).
+
 ## 2026-09-20 — Show/hide password toggle on /login and /signup
 
 User: add an eye icon to view the password on the sign up and sign in pages. Added a

@@ -88,15 +88,15 @@ export default function SignupPage() {
           <input id="email" name="email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" style={inputStyle} />
 
           <label htmlFor="password" style={labelStyle}>PASSWORD</label>
-          <div style={{ position: "relative" }}>
-            <input id="password" name="password" type={showPassword ? "text" : "password"} autoComplete={mode === "signup" ? "new-password" : "current-password"} required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} style={{ ...inputStyle, paddingRight: 36 }} />
+          <div style={{ position: "relative", marginBottom: 14 }}>
+            <input id="password" name="password" type={showPassword ? "text" : "password"} autoComplete={mode === "signup" ? "new-password" : "current-password"} required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} style={{ ...inputStyle, marginBottom: 0, paddingRight: 36 }} />
             <EyeToggle visible={showPassword} onClick={() => setShowPassword((v) => !v)} />
           </div>
 
           {mode === "signup" && (
             <>
               <label htmlFor="confirmPassword" style={labelStyle}>CONFIRM PASSWORD</label>
-              <div style={{ position: "relative" }}>
+              <div style={{ position: "relative", marginBottom: 16 }}>
                 <input
                   id="confirmPassword"
                   name="confirmPassword"
@@ -106,7 +106,7 @@ export default function SignupPage() {
                   minLength={8}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  style={{ ...inputStyle, paddingRight: 36, marginBottom: 16, borderColor: confirmPassword && confirmPassword !== password ? "var(--fail)" : "var(--alloy)" }}
+                  style={{ ...inputStyle, marginBottom: 0, paddingRight: 36, borderColor: confirmPassword && confirmPassword !== password ? "var(--fail)" : "var(--alloy)" }}
                 />
                 <EyeToggle visible={showConfirmPassword} onClick={() => setShowConfirmPassword((v) => !v)} />
               </div>

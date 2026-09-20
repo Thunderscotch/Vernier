@@ -51,9 +51,9 @@ export default function LoginPage() {
             style={sx("width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--alloy);border-radius:7px;font:500 13px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none;margin-bottom:14px")} />
 
           <label htmlFor="password" style={sx("display:block;font:600 9px 'IBM Plex Mono',monospace;letter-spacing:0.8px;color:var(--ink3);margin-bottom:5px")}>PASSWORD</label>
-          <div style={{ position: "relative" }}>
+          <div style={{ position: "relative", marginBottom: 16 }}>
             <input id="password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)}
-              style={sx("width:100%;box-sizing:border-box;padding:9px 36px 9px 11px;border:1px solid var(--alloy);border-radius:7px;font:500 13px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none;margin-bottom:16px")} />
+              style={sx("width:100%;box-sizing:border-box;padding:9px 36px 9px 11px;border:1px solid var(--alloy);border-radius:7px;font:500 13px 'IBM Plex Mono',monospace;color:var(--ink);background:var(--surface);outline:none")} />
             <EyeToggle visible={showPassword} onClick={() => setShowPassword((v) => !v)} />
           </div>
 
