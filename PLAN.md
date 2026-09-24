@@ -7,6 +7,17 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-24 — Move `mapCreateUserError` out of the self-serve route file
+
+Once the `.npmrc` fix let the Vercel build reach type checking, it failed with
+`"mapCreateUserError" is not a valid Route export field` — Next.js route files may only
+export handlers (`GET`/`POST`/…) and segment config (`runtime`, `dynamic`, …), and the
+function had been exported from `src/app/api/auth/self-serve/route.ts` so its unit test
+could import it. Moved it verbatim to `src/lib/auth-errors.ts` (its own module rather
+than `signup.ts`, so the test doesn't pull in the Supabase admin client) and moved the
+test alongside it as `src/lib/auth-errors.test.ts`. No behavior change. Rule going
+forward: helpers a route's tests need live in `src/lib/`, never exported from `route.ts`.
+
 ## 2026-09-24 — Remove `.npmrc` platform filter (fixes Vercel lightningcss build failure)
 
 Vercel build failed after the sharp fix: `Cannot find module

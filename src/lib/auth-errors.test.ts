@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mapCreateUserError } from "./route";
+import { mapCreateUserError } from "./auth-errors";
 
 // Real bug this closes: every admin.createUser() failure used to become a
 // flat 409 "email may already be in use," regardless of the real cause —
