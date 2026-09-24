@@ -38,7 +38,28 @@ const nextConfig: NextConfig = {
   // Native / worker-heavy libs: load at runtime, don't bundle. Both OCR
   // engines are bundled — see src/lib/ocr/ocr.ts — the admin toggle
   // (Admin Portal → MODELS) switches between them at runtime.
-  serverExternalPackages: ["onnxruntime-node", "ppu-paddle-ocr", "tesseract.js", "sharp", "@napi-rs/canvas", "unpdf", "pdf-lib", "exceljs"],
+  // sharp's linux-x64 .node needs @img/sharp-libvips-linux-x64 next to it
+  // (libvips-cpp.so); keep those packages external and in the API trace.
+  serverExternalPackages: [
+    "onnxruntime-node",
+    "ppu-paddle-ocr",
+    "tesseract.js",
+    "sharp",
+    "@img/sharp-linux-x64",
+    "@img/sharp-libvips-linux-x64",
+    "@img/sharp-win32-x64",
+    "@napi-rs/canvas",
+    "unpdf",
+    "pdf-lib",
+    "exceljs",
+  ],
+  outputFileTracingIncludes: {
+    "/api/**": [
+      "./node_modules/@img/sharp-linux-x64/**",
+      "./node_modules/@img/sharp-libvips-linux-x64/**",
+      "./node_modules/sharp/**",
+    ],
+  },
   async headers() {
     return [
       {

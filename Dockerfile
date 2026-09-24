@@ -4,8 +4,8 @@
 FROM node:22-slim AS build
 WORKDIR /app
 ENV NODE_ENV=development
-COPY package*.json ./
-RUN npm ci
+COPY package*.json .npmrc ./
+RUN npm ci --include=optional
 COPY . .
 RUN npm run build
 # Bake the OCR language model into the image at build time (network egress
@@ -17,6 +17,9 @@ FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
+# slim can omit the C++ runtime sharp's linux-x64 addon links against
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
+  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app ./
 EXPOSE 3000
 # Provide SUPABASE_URL/SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY +
