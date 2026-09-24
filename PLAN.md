@@ -7,6 +7,21 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-24 — Remove `.npmrc` platform filter (fixes Vercel lightningcss build failure)
+
+Vercel build failed after the sharp fix: `Cannot find module
+'../lightningcss.linux-x64-gnu.node'` while compiling `globals.css` via Tailwind. Cause
+was the new `.npmrc` (`os[]=linux`, `os[]=win32`, `cpu[]=x64`, `libc[]=glibc`). Local
+npm 11 reads `os` as a list, but Vercel's install ("removed 12 packages") pruned the
+Linux-native optional binaries — consistent with its npm treating `os` as a single value
+and keeping the last one (`win32`). The lockfile already carries every Linux x64 binary
+(lightningcss, tailwind oxide, next swc, sharp, napi-rs canvas…), and Vercel/Docker
+install on linux-x64-glibc natively, so the filter wasn't needed: deleted `.npmrc` and
+dropped it from the Dockerfile `COPY`. The explicit `@img/sharp-*` optionalDependencies
+stay — they're what keeps sharp's Linux binaries in a lockfile generated on Windows. If
+Vercel's restored build cache still misbehaves, redeploy with "Use existing Build Cache"
+unchecked.
+
 ## 2026-09-20 — Fix eye-icon vertical centering on /login and /signup (follow-up)
 
 User screenshotted the icon sitting low in the field, not centered. Root cause: the
