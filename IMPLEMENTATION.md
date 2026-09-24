@@ -397,6 +397,39 @@ popover → "Remove document" (added 2026-08-20, `docsList()`'s `canRemove` mirr
 route's own `queue`/`fail` scope, so the button only ever appears where it would
 actually work — see PLAN.md for why "any document" was deliberately not built here).
 
+## File storage (`src/lib/storage.ts`)
+
+Uploads, rendered page PNGs and exports live in **object storage**, never on the local
+disk: on Vercel the deployment filesystem is read-only and `/tmp` is per-instance and
+wiped on cold start, so a file saved by one invocation isn't there for the next (extract,
+image, OCR, export).
+
+- **Two backends, Blob first.** Vercel Blob (a *private* store) whenever the project has
+  one connected (`BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID`, auto-added by Vercel; locally
+  via `vercel env pull`), else Supabase Storage (private bucket `vernier-files`, created
+  lazily). A failed Blob write (e.g. Hobby quota — 2,000 writes/month, and exceeding it
+  blocks the store for 30 days) falls back to Supabase for that write.
+- **Storage keys.** The DB (`Document.srcPath`, `Document`/`DocumentPage.imagePath`,
+  `OcrCache.imagePath`, `ExportRecord.path`) stores a key whose prefix names the backend:
+  `blob:<pathname>`, `sb:<objectPath>`, or (legacy, dev only) an absolute local path. A
+  file is always read from the backend its key names, so mixed stores are fine.
+- **Local paths.** sharp/Tesseract need real files: `localPath(key)` downloads once per
+  instance into `os.tmpdir()/vernier-storage/<objectPath>`. Derived files (page renders)
+  are written straight to that cache location (`derivedPaths`) then uploaded
+  (`commitDerived`, which returns the key actually stored — it can switch `blob:`→`sb:`
+  on fallback).
+- **Browser uploads bypass the 4.5 MB function body limit.** `POST /api/uploads/sign`
+  picks the backend and an `uploads/direct/<ts>-<uuid8>-<name>` path. Blob: the browser
+  calls `@vercel/blob/client` `upload()`, which gets a client token from
+  `/api/uploads/blob` (`handleUpload`, scoped to that exact path shape, drawing MIME types,
+  50 MB, 10 min). Supabase: `uploadToSignedUrl`. If the Blob upload fails, the browser
+  re-signs with `avoidBlob` and uploads to Supabase. Then only the key goes to `POST
+  /api/uploads`, which accepts it only if `isOwnUploadKey` (direct-upload shape, not a
+  derived `.render.png`). CSP `connect-src` allows `https://vercel.com/api/blob/` and the
+  Supabase origin.
+- **Background work** (extraction) runs in `after()` with `maxDuration = 300` (Hobby
+  ceiling) — not a detached promise, which serverless would freeze.
+
 ## External partner API + credit ledger
 
 Lets an external organization call the ballooning pipeline from their own codebase,
@@ -758,7 +791,7 @@ correction rate, per-document accountability, weekly activation funnel), AUDIT
 | `src/lib/ocr/titleblock.ts` | Structured label:value field parsing from a detected title region |
 | `src/lib/ocr/search.ts` | Query matching (`fold`, `toSafeRegExp`) |
 | `src/lib/numbering.ts` | Shared reading-order/per-view renumbering |
-| `src/lib/storage.ts` | Local-disk upload/export storage (swap point for S3) |
+| `src/lib/storage.ts` | Object storage for uploads/renders/exports: Vercel Blob first, Supabase Storage fallback (see "File storage") |
 | `src/app/api/**` | All server routes — one folder per resource/action |
 | `src/lib/supabase/admin.ts` | Server-only privileged Supabase client (service_role) |
 | `src/lib/supabase/database.types.ts` | Hand-written `Database` type for supabase-js |

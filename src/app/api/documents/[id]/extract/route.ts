@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { runPipeline } from "@/lib/ocr/pipeline";
@@ -8,6 +8,10 @@ import { subscriptionsEnabled, hasActiveSubscription } from "@/lib/billing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// The pipeline runs inside after() below, which lives only as long as this
+// route's max duration — 300s is Vercel Hobby's ceiling. A drawing with many
+// OCR sheets (~75s/sheet on PaddleOCR) can still exceed it; see TODOS.md.
+export const maxDuration = 300;
 
 // Phase 2 of upload: the user has seen the pages and picked how to read the
 // drawing, so start the extraction. Phase 1 (POST /api/uploads) only analyzed.
@@ -84,7 +88,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     .select()
     .single();
   if (jobError || !job) return NextResponse.json({ error: "could not start extraction" }, { status: 500 });
-  runPipeline(job.id, doc.id, { filePath: doc.srcPath, mime: doc.fileMime || "", method: parsed.data.method, scope: parsed.data.scope }).catch(() => {});
+  // after(), not a detached promise: on serverless the instance can be frozen
+  // the moment the response is sent, leaving the job stuck at "running".
+  const filePath = doc.srcPath;
+  after(() => runPipeline(job.id, doc.id, { filePath, mime: doc.fileMime || "", method: parsed.data.method, scope: parsed.data.scope }).catch(() => {}));
 
   return NextResponse.json({ jobId: job.id, documentId: doc.id, drgNo: doc.drgNo, method: parsed.data.method }, { headers: identityRes.headers });
 }

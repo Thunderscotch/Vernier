@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import sharp from "sharp";
 import type { LineSegment } from "./geometry";
+import { localPath } from "@/lib/storage";
 
 // Last-resort geometry source for the geometry-cluster view-detection tier:
 // a scanned/raster drawing has no PDF vector path data (vectorPaths.ts only
@@ -25,7 +26,8 @@ import type { LineSegment } from "./geometry";
 export async function rasterEdgeSegments(imagePngPath: string): Promise<LineSegment[]> {
   if (process.env.VERNIER_DISABLE_RASTER_CV === "1") return [];
   try {
-    const { data, info } = await sharp(imagePngPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    // imagePngPath is a storage key (see src/lib/storage.ts) — sharp needs a real file.
+    const { data, info } = await sharp(await localPath(imagePngPath)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const cvModule: any = await import("@techstark/opencv-js");
     const cv = await resolveCv(cvModule);
 

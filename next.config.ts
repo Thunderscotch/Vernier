@@ -2,6 +2,20 @@ import type { NextConfig } from "next";
 
 const isDev = process.env.NODE_ENV !== "production";
 
+// The browser uploads drawings straight to object storage (see
+// src/app/api/uploads/sign/route.ts): Vercel Blob's upload API first, the
+// Supabase project as fallback — so connect-src must allow exactly those,
+// or the CSP blocks the upload. No wildcards: the rest of the app still
+// talks to 'self' alone.
+const BLOB_UPLOAD_API = "https://vercel.com/api/blob/"; // @vercel/blob/client's upload endpoint
+function supabaseOrigin(): string {
+  try {
+    return process.env.SUPABASE_URL ? new URL(process.env.SUPABASE_URL.trim()).origin : "";
+  } catch {
+    return "";
+  }
+}
+
 // CSP: inline styles are pervasive (design port), and Next injects inline
 // bootstrap scripts; dev/turbopack also needs eval. Tighten script-src with
 // nonces in a later pass if the inline-style port is refactored.
@@ -11,7 +25,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com",
   "img-src 'self' data: blob:",
-  "connect-src 'self'",
+  `connect-src 'self' ${BLOB_UPLOAD_API} ${supabaseOrigin()}`.trim(),
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -28,8 +42,9 @@ const nextConfig: NextConfig = {
   // rls.sql), so shipping them to the browser is intentional, not a leak.
   // SUPABASE_SERVICE_ROLE_KEY must never appear here.
   env: {
-    SUPABASE_URL: process.env.SUPABASE_URL,
-    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    // trimmed at the source, so the inlined browser copies are clean too
+    SUPABASE_URL: process.env.SUPABASE_URL?.trim(),
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY?.trim(),
   },
   // Default bottom-left dev route indicator sits on top of the landing
   // page's footer titleblock (same corner). Doesn't ship to users — dev-only

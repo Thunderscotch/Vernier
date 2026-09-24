@@ -1,5 +1,7 @@
+import { promises as fs } from "fs";
+import path from "path";
 import sharp from "sharp";
-import { readUpload } from "@/lib/storage";
+import { readUpload, localPath, derivedPaths, commitDerived } from "@/lib/storage";
 
 // Cap the working image so OCR stays fast but small dims stay legible.
 // Was 3400 — verified too low on a real large-format sheet (STR12-STRINGER,
@@ -32,6 +34,11 @@ export function pdfRenderScale(widthPt: number): number {
 
 // Turn any upload into a canvas-ready PNG + its pixel dimensions.
 // PDF → render a page (unpdf + napi canvas); raster image → normalize via sharp.
+//
+// `filePath` is a storage key (see src/lib/storage.ts). The returned
+// `pngPath` is the render's storage key — what callers persist — and the
+// render is also left in the local /tmp cache for the rest of this
+// invocation, so the OCR/edge passes that follow don't re-download it.
 export async function toDrawingImage(
   filePath: string,
   mime: string,
@@ -39,7 +46,8 @@ export async function toDrawingImage(
 ): Promise<{ pngPath: string; width: number; height: number }> {
   const isPdf = /pdf/i.test(mime) || /\.pdf$/i.test(filePath);
   // Page-suffixed so sheets never overwrite each other's render.
-  const pngPath = pageIndex > 1 ? `${filePath}.p${pageIndex}.render.png` : filePath + ".render.png";
+  const { key: pngKey, local: pngPath } = derivedPaths(filePath, pageIndex > 1 ? `.p${pageIndex}.render.png` : ".render.png");
+  await fs.mkdir(path.dirname(pngPath), { recursive: true });
 
   if (isPdf) {
     const { renderPageAsImage } = await import("unpdf");
@@ -55,9 +63,10 @@ export async function toDrawingImage(
     if ((m.width || 0) > MAX) img = img.resize({ width: MAX });
     await img.png().toFile(pngPath);
   } else {
-    const m0 = await sharp(filePath).metadata();
+    const src = await localPath(filePath);
+    const m0 = await sharp(src).metadata();
     const w0 = m0.width || 0;
-    let img = sharp(filePath).flatten({ background: "#ffffff" });
+    let img = sharp(src).flatten({ background: "#ffffff" });
     // upscale low-res scans so the OCR has more to work with
     if (w0 && w0 < 1800) img = img.resize({ width: Math.min(MAX, w0 * 2) });
     else if (w0 > MAX) img = img.resize({ width: MAX });
@@ -65,7 +74,9 @@ export async function toDrawingImage(
   }
 
   const meta = await sharp(pngPath).metadata();
-  return { pngPath, width: meta.width || 1400, height: meta.height || 950 };
+  // The committed key can differ from pngKey (Blob write fell back to Supabase).
+  const storedKey = await commitDerived(pngKey, pngPath, "image/png");
+  return { pngPath: storedKey, width: meta.width || 1400, height: meta.height || 950 };
 }
 
 /** Small JPEG preview of one page, for the upload dialog's page grid. */

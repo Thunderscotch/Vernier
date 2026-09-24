@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { authenticateExternal } from "@/lib/external-auth";
 import { saveUpload } from "@/lib/storage";
@@ -8,6 +8,8 @@ import { holdCredits, settleJob } from "@/lib/credits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// The pipeline runs inside after() below — bounded by this max duration.
+export const maxDuration = 300;
 
 // Collapses the internal app's two-phase upload (POST /api/uploads, then
 // POST /api/documents/[id]/extract once the user picks a method) into one
@@ -78,9 +80,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: hold.error, code: "INSUFFICIENT_CREDITS", available: hold.available, required: hold.required, jobId: job.id, documentId: doc.id }, { status: 402 });
   }
 
-  runPipeline(job.id, doc.id, { filePath, mime: file.type || "", method: method as "vector" | "ocr" })
-    .then(() => settleJob(job.id))
-    .catch(() => settleJob(job.id));
+  // after(), not a detached promise: on serverless the instance can be frozen
+  // the moment the 202 is sent, leaving the job running and credits held.
+  after(() =>
+    runPipeline(job.id, doc.id, { filePath, mime: file.type || "", method: method as "vector" | "ocr" })
+      .then(() => settleJob(job.id))
+      .catch(() => settleJob(job.id)),
+  );
 
   return NextResponse.json({ jobId: job.id, documentId: doc.id, drgNo, method, creditsHeld: hold.amount, env }, { status: 202 });
 }

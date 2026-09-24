@@ -7,6 +7,37 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-24 — Object storage for uploads (Vercel Blob first, Supabase fallback) — fixes production uploads
+
+Every production upload failed. Files were written to `process.cwd()/uploads` — read-only on
+Vercel — and even `/tmp` wouldn't work: it's per-instance and wiped on cold start, so the
+extract/image/OCR invocations after the upload wouldn't see the file. Drawings over 4.5 MB
+were also rejected before any code ran (Vercel's function request-body limit), and the
+pipeline ran as a detached promise that serverless freezes as soon as the response is sent.
+
+- `src/lib/storage.ts` now stores everything in object storage behind **storage keys**
+  (`blob:` / `sb:` / legacy local path) persisted in the DB. **Vercel Blob (private store)
+  first**, since the user connected one to the project. **Supabase Storage** is used when
+  Blob isn't configured, and as a per-write fallback when a Blob write fails. Hobby Blob
+  allows 2,000 writes/month (~1 + 1 per sheet per document) and blocks the store for 30
+  days when that's exceeded, so the fallback keeps uploads working.
+- Browser uploads go straight to storage: `POST /api/uploads/sign` picks the backend. Blob
+  uses `@vercel/blob/client` `upload()` plus a new token route `/api/uploads/blob`
+  (`handleUpload`, locked to the issued path shape, drawing MIME types, 50 MB). Supabase
+  uses a signed upload URL. Only the key reaches `POST /api/uploads`, validated by
+  `isOwnUploadKey` so a client can't point it at someone else's object. There's no
+  `onUploadCompleted` callback: the browser hands over the key itself, so Blob never needs
+  to reach the auth-gated route.
+- sharp/Tesseract get real files via `localPath()` (a `/tmp` cache, once per instance).
+  Page renders are written there and committed to storage.
+- Extraction (`/api/documents/[id]/extract`, the external extractions API, the sample
+  path) now runs in `after()` with `maxDuration = 300`.
+- CSP `connect-src` adds `https://vercel.com/api/blob/` and the Supabase origin.
+  Supabase env reads are `.trim()`ed (the trailing-newline outage).
+- Deferred: extractions longer than 300s (large multi-sheet OCR) need a queue / Vercel
+  Workflows. Existing prod rows with Windows paths aren't migrated; their files never
+  existed on Vercel anyway.
+
 ## 2026-09-24 — Move `mapCreateUserError` out of the self-serve route file
 
 Once the `.npmrc` fix let the Vercel build reach type checking, it failed with

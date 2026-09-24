@@ -22,6 +22,7 @@ import { detectViews, assignViewId } from "@/lib/ocr/views";
 import { CATEGORIES, categoryOf } from "@/lib/characteristic";
 import { computeNumbering } from "@/lib/numbering";
 import { resolveCanvasAction } from "@/lib/canvasDispatch";
+import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 export type Char = {
   id: string;
@@ -2227,12 +2228,61 @@ export default class Vernier extends React.Component<VernierProps, S> {
     // analyze step counts the PDF's actual text and reports the real verdict.
     this.setState({ upFiles: names.map((n) => ({ name: n, path: "" })), upStage: 0 });
   }
-  postUpload(body: any) {
+  // Real files go straight from the browser into object storage (POST
+  // /api/uploads/sign says where), then only the storage key is handed to
+  // /api/uploads — the drawing itself never passes through a Vercel Function
+  // body, whose 4.5 MB request limit rejected most real PDFs. Vercel Blob
+  // first; if that upload fails (quota, outage), once more via Supabase.
+  // Only the first file is ingested (the dialog shows "one drawing at a time").
+  uploadFiles(files: File[]) {
+    const file = files[0];
+    if (!file) return;
     this.track("upload_started");
-    const isForm = typeof FormData !== "undefined" && body instanceof FormData;
-    const init: RequestInit = isForm ? { method: "POST", body } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-    this.setState({ upPhase: isForm ? "analyzing" : "running", upErr: null });
-    fetch("/api/uploads", init)
+    this.setUpFiles(files.map((f) => f.name));
+    this.setState({ upPhase: "analyzing", upErr: null });
+    // Some browsers leave File.type empty (notably for TIFF); Blob's token
+    // only accepts the drawing types, so derive it from the extension.
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    const contentType = file.type || ({ pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", tif: "image/tiff", tiff: "image/tiff" } as Record<string, string>)[ext] || "";
+    const sign = async (avoidBlob: boolean) => {
+      const r = await fetch("/api/uploads/sign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: file.name, size: file.size, avoidBlob }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d?.error || "could not start the upload");
+      return d;
+    };
+    const toSupabase = async (s: any) => {
+      const { error } = await createSupabaseBrowserClient()
+        .storage.from(s.bucket)
+        .uploadToSignedUrl(s.path, s.token, file, { contentType: contentType || undefined });
+      if (error) throw new Error("upload failed: " + error.message);
+    };
+    (async () => {
+      let s = await sign(false);
+      if (s.backend === "blob") {
+        try {
+          const { upload } = await import("@vercel/blob/client");
+          await upload(s.pathname, file, { access: "private", handleUploadUrl: "/api/uploads/blob", contentType, multipart: file.size > 20 * 1024 * 1024 });
+        } catch (e) {
+          console.warn("blob upload failed, retrying via supabase", e);
+          s = await sign(true);
+          await toSupabase(s);
+        }
+      } else {
+        await toSupabase(s);
+      }
+      this.postUpload({ storageKey: s.key, name: file.name, type: file.type, extraFiles: files.length - 1 }, true);
+    })().catch((e) => {
+      this.setState({ upPhase: "failed", upErr: String(e.message || e).slice(0, 160) });
+    });
+  }
+  postUpload(body: any, alreadyTracked = false) {
+    if (!alreadyTracked) this.track("upload_started");
+    this.setState({ upPhase: body.sample ? "running" : "analyzing", upErr: null });
+    fetch("/api/uploads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(async (r) => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
       .then(({ ok, d }) => {
         if (!ok) throw new Error(d?.error || "upload failed");
@@ -3073,10 +3123,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
           this.postUpload({ sample: true });
           return;
         }
-        const fd = new FormData();
-        files.forEach((f) => fd.append("files", f));
-        this.setUpFiles(files.map((f) => f.name));
-        this.postUpload(fd);
+        this.uploadFiles(files);
       },
       onDragOver: (e: any) => e.preventDefault(),
       pickFiles: () => {
@@ -3086,10 +3133,7 @@ export default class Vernier extends React.Component<VernierProps, S> {
       onFilePick: (e: any) => {
         const files: File[] = [...(e.target.files || [])];
         if (!files.length) return;
-        const fd = new FormData();
-        files.forEach((f) => fd.append("files", f));
-        this.setUpFiles(files.map((f) => f.name));
-        this.postUpload(fd);
+        this.uploadFiles(files);
       },
       useSample: () => {
         this.setUpFiles(["SPW-2214-A.pdf"]);

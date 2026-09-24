@@ -11,8 +11,10 @@ import type { Database } from "./database.types";
 // unrestricted SQLite file access. Never import this client, or leak this
 // key, into anything that ships to the browser.
 function requireServiceRoleConfig(): { url: string; key: string } {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  // trim(): a value pasted into a host's env UI with a trailing newline made
+  // every call fail with an opaque "fetch failed" (a real production outage).
+  const url = process.env.SUPABASE_URL?.trim();
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!url || !key) throw new Error("Supabase is not configured (SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY)");
   return { url, key };
 }

@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
+import { z } from "zod";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { saveUpload } from "@/lib/storage";
+import { saveUpload, isOwnUploadKey } from "@/lib/storage";
 import { runPipeline } from "@/lib/ocr/pipeline";
 import { analyzePdf, isUnsure, recommendMethod, type PageInfo } from "@/lib/ocr/vector";
 import { pageThumb } from "@/lib/ocr/raster";
@@ -9,51 +10,76 @@ import { getIdentity } from "@/lib/identity";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// The {sample:true} branch runs the pipeline inside after(), which lives
+// only as long as this route's max duration — Vercel Hobby's ceiling.
+export const maxDuration = 300;
 
-// Ingest a drawing → create Document + Job → kick the extraction pipeline
-// (detached; the client polls /api/jobs/[id]). JSON {sample:true} reprocesses
-// the bundled sample; multipart form-data uploads a real file.
+// Browser direct-upload handoff: the file already sits in storage (see
+// /api/uploads/sign), only its key crosses this request — so the 4.5 MB
+// Vercel request-body limit never applies to the drawing itself.
+const DirectBody = z.object({
+  storageKey: z.string().min(1).max(512),
+  name: z.string().min(1).max(255),
+  type: z.string().max(100).default(""),
+  extraFiles: z.number().int().min(0).max(1000).default(0),
+});
+
+// Ingest a drawing → create Document (+ page analysis) → the user then picks
+// a read method (POST /api/documents/[id]/extract). Three ways in:
+//   JSON {storageKey,...}  — the file was uploaded straight to storage (the app's path)
+//   multipart form-data   — the file is in the body (small files / API clients)
+//   JSON {sample:true}    — reprocess the bundled sample
 export async function POST(req: NextRequest) {
   const ct = req.headers.get("content-type") || "";
 
   if (ct.includes("application/json")) {
     const body = await req.json().catch(() => ({}));
-    if (body.sample) {
-      const { data: liveDoc } = await supabaseAdmin.from("Document").select("*").eq("live", true).maybeSingle();
-      let doc = liveDoc;
-      if (!doc) {
-        const { data: sampleDoc } = await supabaseAdmin.from("Document").select("*").eq("drgNo", "SPW-2214-A").maybeSingle();
-        doc = sampleDoc;
-      }
-      if (!doc) return NextResponse.json({ error: "no sample document" }, { status: 400 });
-      const { data: job, error: jobError } = await supabaseAdmin
-        .from("Job")
-        .insert({ documentId: doc.id, doc: doc.drgNo, vendor: doc.vendor, stage: 0, pct: 0, status: "running" })
-        .select()
-        .single();
-      if (jobError || !job) return NextResponse.json({ error: "could not start extraction" }, { status: 500 });
-      runPipeline(job.id, doc.id, { sample: true }).catch(() => {});
-      return NextResponse.json({ jobId: job.id, documentId: doc.id, drgNo: doc.drgNo, sample: true });
-    }
-    return NextResponse.json({ error: "expected files or {sample:true}" }, { status: 400 });
+    if (body.sample) return startSample();
+
+    const parsed = DirectBody.safeParse(body);
+    if (!parsed.success) return NextResponse.json({ error: "expected a storageKey, files, or {sample:true}" }, { status: 400 });
+    // Only a key our own sign endpoint issued — never an arbitrary object
+    // (another customer's upload, a rendered page, an export).
+    if (!isOwnUploadKey(parsed.data.storageKey)) return NextResponse.json({ error: "invalid upload key" }, { status: 400 });
+    return ingest(req, { key: parsed.data.storageKey, name: parsed.data.name, type: parsed.data.type, extraFiles: parsed.data.extraFiles });
   }
 
   const form = await req.formData();
   const files = form.getAll("files").filter((f): f is File => f instanceof File);
   const file = files[0];
   if (!file) return NextResponse.json({ error: "no file" }, { status: 400 });
+  const key = await saveUpload(file.name, Buffer.from(await file.arrayBuffer()));
+  return ingest(req, { key, name: file.name, type: file.type, extraFiles: files.length - 1 });
+}
 
+async function startSample() {
+  const { data: liveDoc } = await supabaseAdmin.from("Document").select("*").eq("live", true).maybeSingle();
+  let doc = liveDoc;
+  if (!doc) {
+    const { data: sampleDoc } = await supabaseAdmin.from("Document").select("*").eq("drgNo", "SPW-2214-A").maybeSingle();
+    doc = sampleDoc;
+  }
+  if (!doc) return NextResponse.json({ error: "no sample document" }, { status: 400 });
+  const { data: job, error: jobError } = await supabaseAdmin
+    .from("Job")
+    .insert({ documentId: doc.id, doc: doc.drgNo, vendor: doc.vendor, stage: 0, pct: 0, status: "running" })
+    .select()
+    .single();
+  if (jobError || !job) return NextResponse.json({ error: "could not start extraction" }, { status: 500 });
+  // after(), not a detached promise: on serverless the instance can be frozen
+  // the moment the response is sent, leaving the job stuck at "running".
+  after(() => runPipeline(job.id, doc.id, { sample: true }).catch(() => {}));
+  return NextResponse.json({ jobId: job.id, documentId: doc.id, drgNo: doc.drgNo, sample: true });
+}
+
+async function ingest(req: NextRequest, file: { key: string; name: string; type: string; extraFiles: number }) {
   // Attribute the document to a self-serve customer when there is one —
   // this is what makes every downstream tenancy filter (bootstrap.ts'
-  // docScope) actually mean something. Staff uploads get no accountId,
-  // same as today.
+  // docScope) actually mean something. Staff uploads get no accountId.
   // NextResponse.next() is middleware-only — not valid in a route handler.
   const identityRes = new NextResponse();
   const identity = await getIdentity(req, identityRes);
   const accountId = identity.kind === "account" ? identity.account.id : null;
-
-  const buf = Buffer.from(await file.arrayBuffer());
-  const filePath = await saveUpload(file.name, buf);
 
   const base = (file.name.replace(/\.[^.]+$/, "").replace(/[^\w-]/g, "-").toUpperCase().slice(0, 24) || "DRAWING");
   let drgNo = base;
@@ -72,9 +98,10 @@ export async function POST(req: NextRequest) {
   let pages: PageInfo[] = [];
   if (isPdf) {
     try {
-      pages = await analyzePdf(filePath);
+      pages = await analyzePdf(file.key);
     } catch (e) {
-      // Encrypted / corrupt PDFs are a realistic vendor input and unpdf throws.
+      // Encrypted / corrupt PDFs are a realistic vendor input and unpdf
+      // throws — so does a storage key whose upload never landed.
       return NextResponse.json({ error: "could not read this pdf: " + String(e).slice(0, 100) }, { status: 400 });
     }
     if (!pages.length) return NextResponse.json({ error: "this pdf has no pages" }, { status: 400 });
@@ -94,7 +121,7 @@ export async function POST(req: NextRequest) {
       statusText: "CHOOSE METHOD",
       live: false,
       fileMime: file.type || null,
-      srcPath: filePath,
+      srcPath: file.key,
       accountId,
     })
     .select()
@@ -107,7 +134,7 @@ export async function POST(req: NextRequest) {
   const thumbs: (string | null)[] = [];
   if (pages.length > 1) {
     for (const p of pages.slice(0, THUMB_CAP)) {
-      thumbs.push(await pageThumb(filePath, p.index).catch(() => null));
+      thumbs.push(await pageThumb(file.key, p.index).catch(() => null));
     }
   }
 
@@ -122,7 +149,7 @@ export async function POST(req: NextRequest) {
       thumbCap: THUMB_CAP,
       recommended,
       unsure: isPdf ? isUnsure(pages[0].textItems) : false,
-      extraFiles: files.length - 1,
+      extraFiles: file.extraFiles,
     },
     { headers: identityRes.headers }
   );

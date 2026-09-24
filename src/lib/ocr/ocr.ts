@@ -4,6 +4,7 @@ import { promises as fs } from "fs";
 import { randomUUID } from "crypto";
 import sharp from "sharp";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { localPath } from "@/lib/storage";
 
 export type OcrLine = { text: string; cx: number; cy: number; w: number; h: number; conf: number };
 export type OcrEngine = "tesseract" | "paddle";
@@ -31,7 +32,9 @@ export async function getOcrEngineSetting(): Promise<OcrEngine> {
  */
 export async function ocrLines(pngPath: string, engine?: OcrEngine): Promise<OcrLine[]> {
   const eng = engine ?? (await getOcrEngineSetting().catch(() => DEFAULT_ENGINE));
-  return eng === "tesseract" ? ocrLinesTesseract(pngPath) : ocrLinesPaddle(pngPath);
+  // pngPath is a storage key; both engines need a real file on disk.
+  const local = await localPath(pngPath);
+  return eng === "tesseract" ? ocrLinesTesseract(local) : ocrLinesPaddle(local);
 }
 
 // PaddleOCR (PP-OCRv5, English server model) via `ppu-paddle-ocr` (pure ONNX

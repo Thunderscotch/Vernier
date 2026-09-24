@@ -2,8 +2,9 @@ import { createServerClient } from "@supabase/ssr";
 import type { NextRequest, NextResponse } from "next/server";
 
 function requireSupabaseConfig(): { url: string; anonKey: string } {
-  const url = process.env.SUPABASE_URL;
-  const anonKey = process.env.SUPABASE_ANON_KEY;
+  // trim(): see admin.ts — a trailing newline in a host env var broke every call.
+  const url = process.env.SUPABASE_URL?.trim();
+  const anonKey = process.env.SUPABASE_ANON_KEY?.trim();
   if (!url || !anonKey) throw new Error("Supabase is not configured (SUPABASE_URL/SUPABASE_ANON_KEY)");
   return { url, anonKey };
 }
