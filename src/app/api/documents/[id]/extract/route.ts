@@ -8,10 +8,13 @@ import { subscriptionsEnabled, hasActiveSubscription } from "@/lib/billing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// The pipeline runs inside after() below, which lives only as long as this
-// route's max duration — 300s is Vercel Hobby's ceiling. A drawing with many
-// OCR sheets (~75s/sheet on PaddleOCR) can still exceed it; see TODOS.md.
-export const maxDuration = 300;
+// The pipeline runs inside after() below, which lives only as long as the
+// function's max duration — 300s, Vercel's Fluid-compute default and Hobby's
+// ceiling. Deliberately NOT exported as `maxDuration` here: Vercel only
+// bundles routes with identical config into one function, and per-route
+// overrides pushed the deployment past Hobby's 12-function limit. A drawing
+// with many OCR sheets (~75s/sheet on PaddleOCR) can still exceed 300s; see
+// TODOS.md.
 
 // Phase 2 of upload: the user has seen the pages and picked how to read the
 // drawing, so start the extraction. Phase 1 (POST /api/uploads) only analyzed.

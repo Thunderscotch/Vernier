@@ -12,7 +12,9 @@ import { rateLimit, clientKey } from "@/lib/rate-limit";
 import { computeNumbering } from "@/lib/numbering";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// No `maxDuration` export (was 60): per-route overrides split Vercel's
+// function bundling and exceeded Hobby's 12-function limit. Runs under the
+// 300s default instead.
 
 // Re-run recognition on an already-uploaded drawing (its stored image).
 //   mode "missed" — add ONLY callouts not already ballooned (dedup by box
@@ -264,7 +266,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       // working"): viewId/viewLocalN used to be applied with a sequential
       // per-row update loop here — N awaited network round-trips. On a real
       // 375-characteristic document that alone took ~90s, blowing well past
-      // this route's own `maxDuration = 60` and killing "Re-recognize" on
+      // this route's then-`maxDuration = 60` and killing "Re-recognize" on
       // any moderately dense sheet (silent to the user beyond a failed
       // request — the route was mid-write when the platform killed it).
       // `update_characteristics_fields` (supabase/migrations/

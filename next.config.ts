@@ -75,6 +75,22 @@ const nextConfig: NextConfig = {
       "./node_modules/sharp/**",
     ],
   },
+  // The file tracer pulls in every platform's native binaries (onnxruntime
+  // alone ships darwin/win32/linux-arm64 builds, ~220 MB). Vercel runs
+  // linux-x64 only, and the OCR routes sat at ~245 MB of the 250 MB function
+  // cap — which also stops Vercel bundling routes together (Hobby allows 12
+  // functions). Only affects the deployment trace, not local dev.
+  outputFileTracingExcludes: {
+    "/**": [
+      "./node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
+      "./node_modules/onnxruntime-node/bin/napi-v*/win32/**",
+      "./node_modules/onnxruntime-node/bin/napi-v*/linux/arm64/**",
+      "./node_modules/@img/sharp-wasm32/**",
+      "./node_modules/@img/sharp-win32-*/**",
+      "./node_modules/**/@napi-rs/canvas-win32-*/**",
+      "./node_modules/**/@napi-rs/canvas-darwin-*/**",
+    ],
+  },
   async headers() {
     return [
       {

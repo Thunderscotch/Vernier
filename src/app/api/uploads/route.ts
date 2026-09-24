@@ -11,8 +11,8 @@ import { getIdentity } from "@/lib/identity";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 // The {sample:true} branch runs the pipeline inside after(), which lives
-// only as long as this route's max duration — Vercel Hobby's ceiling.
-export const maxDuration = 300;
+// only as long as the function's max duration (300s default; no per-route
+// override, see documents/[id]/extract/route.ts).
 
 // Browser direct-upload handoff: the file already sits in storage (see
 // /api/uploads/sign), only its key crosses this request — so the 4.5 MB

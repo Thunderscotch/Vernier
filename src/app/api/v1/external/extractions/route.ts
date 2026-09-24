@@ -8,8 +8,8 @@ import { holdCredits, settleJob } from "@/lib/credits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-// The pipeline runs inside after() below — bounded by this max duration.
-export const maxDuration = 300;
+// The pipeline runs inside after() below — bounded by the function's max
+// duration (300s default; no per-route override, see extract/route.ts).
 
 // Collapses the internal app's two-phase upload (POST /api/uploads, then
 // POST /api/documents/[id]/extract once the user picks a method) into one

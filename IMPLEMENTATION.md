@@ -427,8 +427,13 @@ image, OCR, export).
   /api/uploads`, which accepts it only if `isOwnUploadKey` (direct-upload shape, not a
   derived `.render.png`). CSP `connect-src` allows `https://vercel.com/api/blob/` and the
   Supabase origin.
-- **Background work** (extraction) runs in `after()` with `maxDuration = 300` (Hobby
-  ceiling) — not a detached promise, which serverless would freeze.
+- **Background work** (extraction) runs in `after()` — not a detached promise, which
+  serverless would freeze — under the 300s Fluid-compute default (Hobby's ceiling).
+- **No per-route function config** (`maxDuration` etc.): Vercel only bundles routes with
+  identical config into one function, and Hobby allows 12 per deployment. Non-linux-x64
+  native binaries are dropped from traces via `outputFileTracingExcludes` in
+  `next.config.ts` so the OCR routes stay far under the 250 MB function cap (these
+  excludes only apply on Linux builds — see PLAN.md 2026-09-24).
 
 ## External partner API + credit ledger
 

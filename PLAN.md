@@ -7,6 +7,28 @@ architecture, [TODOS.md](TODOS.md) for what's deliberately left undone.
 
 Newest first.
 
+## 2026-09-24 — Fix "No more than 12 Serverless Functions" (Hobby) deploy failure
+
+The object-storage deploy failed: `No more than 12 Serverless Functions can be added to a
+Deployment on the Hobby plan`. Vercel bundles Next.js routes into as few functions as
+possible, but only routes with **identical function config** can share one, and each
+function is capped at 250 MB. Two things broke that:
+
+- **Per-route `maxDuration`.** The previous change added `maxDuration = 300` to three
+  routes, and recheck already had `60`. That made separate config groups, each needing its
+  own functions. Removed all four: with Fluid compute (on by default), 300s is already the
+  Hobby default and maximum, so the overrides bought nothing.
+- **Near-cap bundles.** The OCR routes traced to ~245 MB because the file tracer pulls in
+  every platform's native binaries (onnxruntime's darwin/win32/linux-arm64 builds, sharp
+  wasm/win32, @napi-rs/canvas win32/darwin). At that size almost nothing else fits in the
+  same function. Added `outputFileTracingExcludes` for those. Estimated ~130 MB per heavy
+  route on linux-x64.
+- Note: Next 16's exclude matching joins paths with `path.join`, and on Windows those
+  backslash paths never match its globs. So the excludes only take effect on Linux
+  builds (Vercel, Docker), and a local Windows `next build` still shows the full traces.
+  Verified by replaying Next's picomatch logic with posix paths
+  (scratchpad `route-sizes.js --linux`).
+
 ## 2026-09-24 — Object storage for uploads (Vercel Blob first, Supabase fallback) — fixes production uploads
 
 Every production upload failed. Files were written to `process.cwd()/uploads` — read-only on
